@@ -314,6 +314,23 @@ class TestPhase1Core(unittest.TestCase):
             # Higher score should be kept
             self.assertEqual(rows[0][3], 85.0)
 
+    def test_authentic_govt_pmis_listings_d6(self):
+        # D6: PMIS listings must have unique, authentic URLs and no template description
+        from scrapers.pmis_scraper import scrape_pmis_jobs
+
+        jobs = scrape_pmis_jobs()
+        self.assertGreater(len(jobs), 0)
+
+        urls = [j["url"] for j in jobs]
+        self.assertEqual(len(urls), len(set(urls)), "Each PMIS/Govt listing must have a distinct, authentic URL")
+
+        for j in jobs:
+            self.assertNotIn("government role. {keywords}", j.get("description", ""))
+            self.assertTrue(j["url"].startswith("http"), f"Must have valid URL: {j['url']}")
+            # Ensure no fake partner company claims
+            self.assertNotIn("TCS", j.get("company", ""))
+            self.assertNotIn("Infosys", j.get("company", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
