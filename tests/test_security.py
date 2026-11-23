@@ -5,9 +5,14 @@ Tests for:
 """
 
 import os
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from web_portal import app
 
@@ -291,6 +296,47 @@ class TestSecurityS8(unittest.TestCase):
         self.assertNotIn("href={h.url}", self.content)
         self.assertNotIn("href={e.url}", self.content)
         self.assertIn("href={safeUrl(job.url)}", self.content)
+
+
+# ── Pytest functional test fixtures and cases for T2 ──────────────────────────
+import pytest
+
+@pytest.fixture
+def auth_env(monkeypatch):
+    token = "test-secret-token-12345"
+    monkeypatch.setenv("ADMIN_TOKEN", token)
+    monkeypatch.setenv("DIGEST_TO", "owner@domain.com")
+    return token
+
+@pytest.fixture
+def test_client():
+    return app.test_client()
+
+def test_t2_anonymous_profile_returns_401(test_client, auth_env):
+    res = test_client.get("/api/profile")
+    assert res.status_code == 401
+
+def test_t2_anonymous_send_digest_returns_401(test_client, auth_env):
+    res = test_client.post("/api/send-digest", json={"email": "hacker@evil.com"})
+    assert res.status_code == 401
+
+def test_t2_anonymous_pipeline_reset_returns_401(test_client, auth_env):
+    res = test_client.post("/api/pipeline-reset")
+    assert res.status_code == 401
+
+def test_t2_unknown_api_returns_404_json(test_client):
+    res = test_client.get("/api/nope")
+    assert res.status_code == 404
+    assert res.get_json() == {"error": "not found"}
+
+def test_t2_preview_returns_404(test_client):
+    res = test_client.get("/preview_x.html")
+    assert res.status_code == 404
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 
 
