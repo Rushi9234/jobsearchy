@@ -252,7 +252,8 @@ class TestSecurityS7(unittest.TestCase):
         self.assertEqual(data.get("ok"), False)
         self.assertIn("input too long", data.get("error", ""))
 
-    def test_llm_rate_limiting_11th_request_returns_429(self):
+    @patch("web_portal.generate_joby_reply", return_value={"reply": "Mock reply", "model": "mock", "status": "success"})
+    def test_llm_rate_limiting_11th_request_returns_429(self, mock_joby):
         # 10 requests allowed per minute per IP, 11th returns 429
         headers = {"X-Admin-Token": "test-secret-token-12345"}
         for i in range(10):
@@ -261,7 +262,7 @@ class TestSecurityS7(unittest.TestCase):
                 json={"message": f"Hello {i}"},
                 headers=headers
             )
-            self.assertIn(res.status_code, [200, 400])
+            self.assertEqual(res.status_code, 200)
 
         # 11th call
         res_11 = self.client.post(
@@ -271,6 +272,26 @@ class TestSecurityS7(unittest.TestCase):
         )
         self.assertEqual(res_11.status_code, 429)
         self.assertEqual(res_11.get_json().get("ok"), False)
+
+
+class TestSecurityS8(unittest.TestCase):
+
+    def setUp(self):
+        self.index_path = Path(__file__).resolve().parent.parent / "static" / "index.html"
+        with open(self.index_path, "r", encoding="utf-8") as f:
+            self.content = f.read()
+
+    def test_safe_url_helper_defined(self):
+        # S8: safeUrl helper must be defined in static/index.html
+        self.assertIn("function safeUrl(", self.content)
+
+    def test_no_raw_unwrapped_job_urls(self):
+        # S8: All outbound href={job.url}, href={h.url}, href={e.url} must use safeUrl
+        self.assertNotIn("href={job.url}", self.content)
+        self.assertNotIn("href={h.url}", self.content)
+        self.assertNotIn("href={e.url}", self.content)
+        self.assertIn("href={safeUrl(job.url)}", self.content)
+
 
 
 
