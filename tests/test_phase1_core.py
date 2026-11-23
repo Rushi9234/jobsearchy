@@ -451,6 +451,46 @@ class TestPhase1Core(unittest.TestCase):
         self.assertEqual(score_a["explanation"]["reason"], "Great python match")
         self.assertEqual(score_b["explanation"]["reason"], "Missing rust")
 
+    def test_uncalibrated_scores_and_confidence_m1(self):
+        # M1: Scores must not be inflated by calibration and confidence must flag short JDs
+        import utils.matcher as matcher
+        self.assertFalse(matcher.CALIBRATE, "CALIBRATE must default to False")
+
+        profile = {
+            "name": "Test Candidate",
+            "education": {"degree": "B.Tech"},
+            "skills": ["python", "sql", "machine learning"],
+            "summary": {"all_skills": ["python", "sql", "machine learning"]},
+        }
+
+        # Job with short/empty description (e.g. LinkedIn card)
+        job_short = {
+            "job_id": "test_m1_short",
+            "title": "Python Intern",
+            "company": "LinkedIn Company",
+            "description": "Short description with under 50 chars.",
+            "tags": ["python"],
+        }
+        # Job with long, comprehensive description (>=200 chars)
+        job_long = {
+            "job_id": "test_m1_long",
+            "title": "Python Machine Learning Engineer",
+            "company": "Deep Tech Corp",
+            "description": "We are seeking a talented Python developer with deep experience in SQL and machine learning algorithms. " * 3,
+            "tags": ["python", "sql", "machine learning"],
+        }
+
+        scored = matcher.batch_score(profile, [job_short, job_long])
+        scored_dict = {j["job_id"]: j for j in scored}
+
+        # Confidence tag checks
+        self.assertEqual(scored_dict["test_m1_short"]["confidence"], "low")
+        self.assertEqual(scored_dict["test_m1_long"]["confidence"], "high")
+
+        # Explain score check
+        explained = matcher.explain_score(profile, job_short)
+        self.assertEqual(explained["confidence"], "low")
+
 
 if __name__ == "__main__":
     unittest.main()

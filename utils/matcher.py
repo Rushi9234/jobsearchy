@@ -43,6 +43,9 @@ W_SKILL     = 0.45
 W_EDUCATION = 0.15
 W_YEAR      = 0.10
 
+# M1 Calibration toggle (False preserves genuine scores and prevents inflation)
+CALIBRATE = False
+
 INTERNSHIP_KEYWORDS = {"intern", "internship", "trainee", "apprentice", "student"}
 FRESHER_KEYWORDS    = {"fresher", "fresh graduate", "entry level", "0-1 year",
                        "0 year", "recent graduate", "junior"}
@@ -167,9 +170,15 @@ def _build_profile_text(profile: dict) -> str:
     skills = _get_skills(profile)
     parts.extend(skills)
 
-    for edu in profile.get("education", []):
-        parts.append(edu.get("institution", ""))
-        parts.append(edu.get("degree") or "")
+    edu_items = profile.get("education", [])
+    if isinstance(edu_items, dict):
+        edu_items = [edu_items]
+    for edu in edu_items:
+        if isinstance(edu, dict):
+            parts.append(edu.get("institution", ""))
+            parts.append(edu.get("degree") or "")
+        else:
+            parts.append(str(edu))
 
     for p in profile.get("projects", []):
         if isinstance(p, dict):
@@ -320,9 +329,11 @@ def _skill_overlap_score(profile_skills: list, job_text: str,
 
 def _education_score(profile: dict, job_text: str) -> float:
     edu = profile.get("education", [])
+    if isinstance(edu, dict):
+        edu = [edu]
     if not edu:
         return 0.5
-    candidate_degrees = {(e.get("degree") or "").lower() for e in edu}
+    candidate_degrees = {(e.get("degree") or "").lower() for e in edu if isinstance(e, dict)}
     if any(deg in ["b.tech", "btech", "be", "b.e", "bsc"] for deg in candidate_degrees):
         if any(kw in job_text for kw in ["btech", "b.tech", "b.e", "engineering", "undergraduate"]):
             return 1.0
@@ -552,7 +563,8 @@ def compute_score(profile: dict, job: dict) -> float:
 
     raw_pct = (W_COSINE * cosine + W_SKILL * skill
                + W_EDUCATION * edu + W_YEAR * yr) * 100
-    return round(_calibrate_score(raw_pct), 2)
+    score = _calibrate_score(raw_pct) if CALIBRATE else raw_pct
+    return round(score, 2)
 
 
 def batch_score(profile: dict, jobs: list) -> list:
@@ -586,6 +598,8 @@ def batch_score(profile: dict, jobs: list) -> list:
             cosines = [_cosine_score(profile_clean, t) for t in job_texts]
 
     for job, job_clean, cos_raw, lf in zip(jobs, job_texts, cosines, length_factors):
+        desc = job.get("description") or ""
+        job["confidence"] = "low" if len(desc) < 200 else "high"
         if not job_clean:
             job["match_score"] = 0.0
             continue
@@ -595,7 +609,8 @@ def batch_score(profile: dict, jobs: list) -> list:
         yr    = _year_of_study_score(profile, job_clean)
         raw_pct = (W_COSINE * cos + W_SKILL * skill
                    + W_EDUCATION * edu + W_YEAR * yr) * 100
-        job["match_score"] = round(_calibrate_score(raw_pct), 2)
+        score = _calibrate_score(raw_pct) if CALIBRATE else raw_pct
+        job["match_score"] = round(score, 2)
 
     return sorted(jobs, key=lambda j: j.get("match_score", 0), reverse=True)
 
@@ -637,7 +652,7 @@ def explain_score(profile: dict, job: dict) -> dict:
     edu = _education_score(profile, job_clean)
     yr = _year_of_study_score(profile, job_clean)
     raw_pct = (W_COSINE * cosine + W_SKILL * skill + W_EDUCATION * edu + W_YEAR * yr) * 100
-    total = round(_calibrate_score(raw_pct), 2)
+    total = round(_calibrate_score(raw_pct) if CALIBRATE else raw_pct, 2)
 
     # Coverage
     cov = coverage_score(all_skills, job)
@@ -649,6 +664,7 @@ def explain_score(profile: dict, job: dict) -> dict:
         "education_score":    round(edu * 100, 1),
         "year_score":         round(yr * 100, 1),
         "description_factor": round(length_factor, 2),
+        "confidence":         "low" if len(job.get("description") or "") < 200 else "high",
         "matched_skills":     matched,
         "missing_skills":     missing[:15],
         "skill_overlap":      f"{len(matched)}/{len(all_skills)}",
