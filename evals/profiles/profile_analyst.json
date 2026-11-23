@@ -1,0 +1,32 @@
+{
+  "id": "profile_analyst",
+  "name": "Priya Analyst",
+  "education": [
+    {
+      "degree": "BSc",
+      "institution": "City College"
+    }
+  ],
+  "skills": [
+    "sql",
+    "excel",
+    "power bi",
+    "tableau",
+    "python",
+    "eda",
+    "data analysis",
+    "business intelligence"
+  ],
+  "summary": {
+    "all_skills": [
+      "sql",
+      "excel",
+      "power bi",
+      "tableau",
+      "python",
+      "eda",
+      "data analysis",
+      "business intelligence"
+    ]
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "id": "profile_rushikesh",
+  "name": "Rushikesh",
+  "education": [
+    {
+      "degree": "B.Tech",
+      "institution": "Engineering College"
+    }
+  ],
+  "skills": [
+    "python",
+    "econometrics",
+    "data science",
+    "statistics",
+    "sql",
+    "machine learning",
+    "pandas",
+    "numpy",
+    "xgboost"
+  ],
+  "summary": {
+    "all_skills": [
+      "python",
+      "econometrics",
+      "data science",
+      "statistics",
+      "sql",
+      "machine learning",
+      "pandas",
+      "numpy",
+      "xgboost"
+    ]
+  }
+}

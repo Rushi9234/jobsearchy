@@ -491,6 +491,37 @@ class TestPhase1Core(unittest.TestCase):
         explained = matcher.explain_score(profile, job_short)
         self.assertEqual(explained["confidence"], "low")
 
+    def test_evaluation_harness_metrics_m2(self):
+        # M2: Mathematical validation of NDCG@10, P@5, MRR and benchmark evaluation report
+        from evals.run_eval import (
+            compute_dcg, compute_ndcg_at_k, compute_precision_at_k, compute_mrr, evaluate
+        )
+
+        # 1. Unit math test on known vectors
+        self.assertAlmostEqual(compute_precision_at_k([2, 1, 0, 0, 0], k=5), 0.4)
+        self.assertAlmostEqual(compute_precision_at_k([1, 1, 1, 1, 1], k=5), 1.0)
+        self.assertAlmostEqual(compute_mrr([0, 0, 1, 0]), 1.0 / 3.0)
+        self.assertAlmostEqual(compute_mrr([0, 0, 0, 0]), 0.0)
+
+        # NDCG ideal ranking vs degraded ranking
+        ideal = [2, 2, 1, 1, 0]
+        self.assertAlmostEqual(compute_ndcg_at_k([2, 2, 1, 1, 0], ideal, k=5), 1.0)
+        degraded_ndcg = compute_ndcg_at_k([0, 1, 2, 1, 2], ideal, k=5)
+        self.assertLess(degraded_ndcg, 1.0)
+        self.assertGreater(degraded_ndcg, 0.0)
+
+        # 2. End-to-end evaluation harness test
+        report = evaluate()
+        self.assertEqual(report["num_profiles"], 4)
+        self.assertGreater(report["num_jobs"], 50)
+        self.assertGreater(report["num_labels"], 100)
+
+        # Macro metrics sanity checks
+        metrics = report["metrics"]
+        self.assertGreaterEqual(metrics["ndcg_10"], 0.4, f"NDCG@10 too low: {metrics['ndcg_10']}")
+        self.assertGreaterEqual(metrics["precision_5"], 0.5, f"P@5 too low: {metrics['precision_5']}")
+        self.assertGreaterEqual(metrics["mrr"], 0.5, f"MRR too low: {metrics['mrr']}")
+
 
 if __name__ == "__main__":
     unittest.main()

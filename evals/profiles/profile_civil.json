@@ -1,0 +1,28 @@
+{
+  "id": "profile_civil",
+  "name": "Rohan Civil",
+  "education": [
+    {
+      "degree": "B.E",
+      "institution": "Engineering College"
+    }
+  ],
+  "skills": [
+    "autocad",
+    "civil 3d",
+    "construction",
+    "structural analysis",
+    "site supervision",
+    "staad pro"
+  ],
+  "summary": {
+    "all_skills": [
+      "autocad",
+      "civil 3d",
+      "construction",
+      "structural analysis",
+      "site supervision",
+      "staad pro"
+    ]
+  }
+}
