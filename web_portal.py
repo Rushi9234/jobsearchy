@@ -34,7 +34,7 @@ from utils.career_gps import evaluate_career_gps
 from utils.joby_copilot import generate_joby_reply
 from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
-    toggle_saved, get_stats, insert_job, is_seen, mark_seen,
+    toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
@@ -666,9 +666,12 @@ def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
 
 @app.route("/api/run-pipeline", methods=["POST"])
 def run_pipeline():
+    err = require_admin()
+    if err:
+        return err
     if pipeline_status["running"]:
         return jsonify({"error": "Pipeline already running"}), 400
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     days = int(data.get("days", 7))
     thread = threading.Thread(target=run_pipeline_thread, args=(days,), daemon=True)
     thread.start()
@@ -1569,7 +1572,7 @@ def _start_background_scheduler():
     t.start()
     logger.info("[AutoScheduler] In-app 4x daily automation thread initialized.")
 
-if os.getenv("ENABLE_SCHEDULER", "0") == "1" or __name__ == "__main__":
+if os.getenv("ENABLE_SCHEDULER", "0") == "1":
     _start_background_scheduler()
 
 

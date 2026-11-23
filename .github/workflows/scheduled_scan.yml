@@ -1,0 +1,25 @@
+name: JobSearchy Scheduled 4x Daily Scan
+
+on:
+  schedule:
+    # 4x daily at 02:30, 08:30, 14:30, 20:30 UTC (08:00, 14:00, 20:00, 02:00 IST)
+    - cron: '30 2,8,14,20 * * *'
+  workflow_dispatch:
+
+jobs:
+  scheduled-scan:
+    name: Trigger Scrape & Match Pipeline
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Webhook
+        env:
+          APP_URL: ${{ secrets.APP_URL || 'https://jobsearchy.onrender.com' }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+        run: |
+          echo "Triggering JobSearchy pipeline at $APP_URL..."
+          curl -f -s -X POST "$APP_URL/api/run-pipeline" \
+            -H "X-Admin-Token: $ADMIN_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"days": 3}' \
+            || (echo "Pipeline trigger failed" && exit 1)
+          echo "Pipeline successfully triggered."
