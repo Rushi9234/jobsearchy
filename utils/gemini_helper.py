@@ -33,7 +33,9 @@ except ImportError:
     GEMINI_AVAILABLE = False
     logger.warning("google-genai not installed. Run: pip install google-genai")
 
-MODELS = ["gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash"]
+DEFAULT_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+env_gemini_model = os.getenv("GEMINI_MODEL")
+MODELS = [env_gemini_model] + [m for m in DEFAULT_MODELS if m != env_gemini_model] if env_gemini_model else DEFAULT_MODELS
 MODEL = MODELS[0]
 DB_PATH = "searchy.db"
 
@@ -192,7 +194,10 @@ def get_skill_content(skill: str, content_type: str = "flashcard") -> Optional[d
     cached = _cache_get(skill, content_type)
     if cached:
         try:
-            return json.loads(cached)
+            data = json.loads(cached)
+            data.setdefault("source", "llm")
+            data.setdefault("model", MODEL)
+            return data
         except json.JSONDecodeError:
             logger.warning("Cached content malformed for %s/%s — regenerating", skill, content_type)
 
@@ -222,6 +227,8 @@ def get_skill_content(skill: str, content_type: str = "flashcard") -> Optional[d
                 text = text.strip()
 
             parsed = json.loads(text)
+            parsed["source"] = "llm"
+            parsed["model"] = model_name
             # Cache it
             _cache_set(skill, content_type, json.dumps(parsed))
             return parsed
@@ -235,12 +242,22 @@ def get_skill_content(skill: str, content_type: str = "flashcard") -> Optional[d
     return _fallback_content(skill, content_type)
 
 
+class AIExplanation(dict):
+    """Dict containing text, source, and model, string-compatible."""
+    def __str__(self):
+        return self.get("text", "")
+
+
 def explain_score_prose(score: float, title: str, company: str,
-                        matched: list, missing: list) -> str:
-    """Returns a plain-English explanation of why a job got its score."""
+                        matched: list, missing: list) -> AIExplanation:
+    """Returns a plain-English explanation of why a job got its score with source and model."""
     client = _get_client()
     if client is None:
-        return _fallback_score_explain(score, matched, missing)
+        return AIExplanation({
+            "text": _fallback_score_explain(score, matched, missing),
+            "source": "fallback",
+            "model": "rule_based",
+        })
 
     prompt = PROMPTS["score_explain"].format(
         score=round(score, 1),
@@ -259,27 +276,41 @@ def explain_score_prose(score: float, title: str, company: str,
                     max_output_tokens=200,
                 ),
             )
-            return response.text.strip()
+            return AIExplanation({
+                "text": response.text.strip(),
+                "source": "llm",
+                "model": model_name,
+            })
         except Exception as e:
             logger.info("score explain model %s failed: %s. Trying next...", model_name, e)
             continue
-    return _fallback_score_explain(score, matched, missing)
+    return AIExplanation({
+        "text": _fallback_score_explain(score, matched, missing),
+        "source": "fallback",
+        "model": "rule_based",
+    })
 
 
 # ── Fallbacks (used when Gemini is down or API key missing) ──────────────────
 def _fallback_content(skill: str, content_type: str) -> dict:
     """Minimal usable content if API is unavailable."""
+    base = {
+        "source": "fallback",
+        "model": "offline_template",
+        "_fallback": True,
+    }
     if content_type == "flashcard":
         return {
+            **base,
             "term": skill,
             "short_definition": f"{skill} — a technical skill used in software / data engineering.",
             "why_recruiters_care": f"Companies often list {skill} in job descriptions. Knowing it at interview level puts you in the top candidate pool.",
             "real_example": f"Common in production systems that rely on {skill}.",
             "pro_tip": f"Be ready to talk about a project where you actually used {skill}.",
-            "_fallback": True,
         }
     if content_type == "deep_dive":
         return {
+            **base,
             "term": skill,
             "overview": f"{skill} is a technology/skill used widely in modern software and data work.",
             "how_it_works": "Detailed documentation temporarily unavailable. Please check the official docs.",
@@ -290,18 +321,17 @@ def _fallback_content(skill: str, content_type: str) -> dict:
             "learning_path": [],
             "interview_questions": [],
             "pitfalls": "",
-            "_fallback": True,
         }
     if content_type == "gap_reason":
         return {
+            **base,
             "skill": skill,
             "why_it_matters": f"{skill} is commonly requested in internship postings. Adding it typically increases matches.",
             "typical_demand": "Demand data unavailable — check the Analytics tab.",
             "learning_estimate": "Typically a few weekends to reach interview-ready.",
             "first_project": f"Build a small personal project using {skill} and publish it on GitHub.",
-            "_fallback": True,
         }
-    return {}
+    return base
 
 
 def _fallback_score_explain(score: float, matched: list, missing: list) -> str:

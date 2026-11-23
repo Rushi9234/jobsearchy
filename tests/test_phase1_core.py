@@ -713,6 +713,53 @@ class TestPhase1Core(unittest.TestCase):
         self.assertEqual(spam_job["match_score"], 82.0)
         self.assertEqual(good_job["match_score"], 78.0)
 
+    def test_llm_fallbacks_source_and_no_floor_m7(self):
+        # M7: LLM fallbacks identify as fallback; Career GPS has no 35 floor and no invented counts
+        from utils.gemini_helper import _fallback_content, explain_score_prose
+        from utils.joby_copilot import ask_joby
+        from utils.career_gps import evaluate_career_gps
+        import os
+
+        # 1. Gemini helper fallbacks return source="fallback"
+        fb_flashcard = _fallback_content("Docker", "flashcard")
+        self.assertEqual(fb_flashcard.get("source"), "fallback")
+        self.assertEqual(fb_flashcard.get("model"), "offline_template")
+
+        # Prose explanation without API key returns source="fallback"
+        orig_key = os.environ.get("GEMINI_API_KEY")
+        try:
+            if "GEMINI_API_KEY" in os.environ:
+                del os.environ["GEMINI_API_KEY"]
+            prose = explain_score_prose(65, "Dev", "Corp", [], [])
+            self.assertEqual(prose.get("source"), "fallback")
+            self.assertEqual(prose.get("model"), "rule_based")
+        finally:
+            if orig_key:
+                os.environ["GEMINI_API_KEY"] = orig_key
+
+        # 2. Joby Copilot offline returns source="fallback"
+        orig_groq = os.environ.get("GROQ_API_KEY")
+        try:
+            if "GROQ_API_KEY" in os.environ:
+                del os.environ["GROQ_API_KEY"]
+            joby_reply = ask_joby("what jobs fit me?", profile={"name": "Test User", "skills": ["Python"]})
+            self.assertEqual(joby_reply.get("source"), "fallback")
+            self.assertEqual(joby_reply.get("status"), "fallback")
+        finally:
+            if orig_groq:
+                os.environ["GROQ_API_KEY"] = orig_groq
+
+        # 3. Career GPS: Empty profile must NOT be floored at 35
+        empty_gps = evaluate_career_gps(profile={"skills": []}, jobs=[])
+        self.assertEqual(empty_gps["readiness_score"], 0)
+        for track in empty_gps["tracks"]:
+            self.assertLess(track["score"], 35)
+
+        # 4. Fallback gaps have real integer count, not invented sequence
+        for gap in empty_gps["skill_gaps"]:
+            self.assertIsInstance(gap["demand_count"], int)
+            self.assertGreaterEqual(gap["demand_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

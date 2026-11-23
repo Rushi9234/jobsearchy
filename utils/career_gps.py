@@ -92,6 +92,20 @@ def _normalize_skill(skill: str) -> str:
     return aliases.get(s, s)
 
 
+def _get_skill_demand_count(skill: str) -> int:
+    """Queries live jobs table for true occurrences of the skill."""
+    try:
+        from database.db import get_conn
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE tags LIKE ? OR description LIKE ?",
+                (f"%{skill}%", f"%{skill}%")
+            ).fetchone()
+            return row[0] if row else 0
+    except Exception:
+        return 0
+
+
 def evaluate_career_gps(profile: Optional[Dict[str, Any]] = None, jobs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
     Evaluates candidate's profile against real career tracks and live jobs.
@@ -117,9 +131,9 @@ def evaluate_career_gps(profile: Optional[Dict[str, Any]] = None, jobs: Optional
         else:
             pct = 0
 
-        # Adjust score with tech breadth boost (between 35% baseline and 98%)
+        # Adjust score with tech breadth boost (no artificial floor at 35)
         tech_breadth_boost = min(12, len(user_skills) // 2)
-        score = max(35, min(96, pct + (tech_breadth_boost if matched else 0)))
+        score = max(0, min(96, pct + (tech_breadth_boost if matched else 0)))
         if len(matched) >= 4:
             score = max(score, min(95, pct + 12))
 
@@ -199,11 +213,13 @@ def evaluate_career_gps(profile: Optional[Dict[str, Any]] = None, jobs: Optional
         if len(skill_gaps) >= 5:
             break
         if fb.lower() not in existing_gap_names and fb.lower() not in user_skills:
+            real_cnt = _get_skill_demand_count(fb.lower())
+            reason = f"Required in {real_cnt} active listings." if real_cnt > 0 else f"High value for {top_track['name']} interviews."
             skill_gaps.append({
                 "name": fb.title(),
                 "priority": "High" if len(skill_gaps) < 2 else "Medium",
-                "demand_count": max(3, 8 - len(skill_gaps)),
-                "reason": f"High value for {top_track['name']} interviews."
+                "demand_count": real_cnt,
+                "reason": reason
             })
             existing_gap_names.add(fb.lower())
 
@@ -263,6 +279,7 @@ def evaluate_career_gps(profile: Optional[Dict[str, Any]] = None, jobs: Optional
         "has_profile": bool(user_skills),
         "candidate_name": candidate_name,
         "role_paths": evaluated_tracks,
+        "tracks": evaluated_tracks,
         "skill_gaps": skill_gaps,
         "action_plan": action_plan,
         "metrics": metrics,
