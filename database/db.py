@@ -148,11 +148,19 @@ def init_db(db_path: Optional[str] = None) -> None:
         except Exception:
             pass
         try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN fingerprint TEXT")
+        except Exception:
+            pass
+        try:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_posted_at ON jobs(COALESCE(posted_at, scraped_at) DESC)")
         except Exception:
             pass
         try:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs(COALESCE(last_seen_at, scraped_at) DESC)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_fingerprint ON jobs(fingerprint)")
         except Exception:
             pass
     logger.info("Database initialized at %s", DB_PATH)
@@ -223,30 +231,54 @@ def filter_unseen(jobs: list[dict], db_path: Optional[str] = None) -> list[dict]
 
 def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
     """
-    Insert a job dict. Returns True if inserted (new), False if duplicate.
-    Updates last_seen_at on conflict.
+    Insert a job dict. Returns True if inserted (new), False if duplicate/merged.
+    Updates last_seen_at and keeps richest description on conflict or matching fingerprint.
     Expected keys: job_id, source, title, company, location, duration,
                    stipend, url, tags(list), description, match_score, scraped_at, posted_at, last_seen_at
     """
-    tags_json = json.dumps(job.get("tags", []))
+    from utils.dedup import fingerprint
+    fp = job.get("fingerprint") or fingerprint(job)
+    tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
     scraped_at = job.get("scraped_at", datetime.now().isoformat())
     posted_at = job.get("posted_at")
     last_seen_at = job.get("last_seen_at") or scraped_at
+    desc = job.get("description") or ""
+    score = float(job.get("match_score") or job.get("score") or 0.0)
+
     try:
         with get_conn(db_path) as conn:
+            existing = conn.execute(
+                "SELECT id, description, match_score FROM jobs WHERE fingerprint = ? LIMIT 1",
+                (fp,)
+            ).fetchone()
+
+            if existing:
+                exist_id, exist_desc, exist_score = existing
+                exist_desc = exist_desc or ""
+                new_desc = desc if len(desc) > len(exist_desc) else exist_desc
+                new_score = max(score, float(exist_score or 0.0))
+                conn.execute("""
+                    UPDATE jobs
+                    SET description = ?, last_seen_at = ?, match_score = ?
+                    WHERE id = ?
+                """, (new_desc, last_seen_at, new_score, exist_id))
+                return False
+
             conn.execute("""
                 INSERT INTO jobs
                     (job_id, source, title, company, location, duration,
-                     stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at, fingerprint)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id, source) DO UPDATE SET
-                    last_seen_at = excluded.last_seen_at
+                    last_seen_at = excluded.last_seen_at,
+                    description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                    fingerprint = excluded.fingerprint
             """, (
                 job["job_id"], job["source"], job["title"],
                 job.get("company"), job.get("location"), job.get("duration"),
                 job.get("stipend"), job["url"], tags_json,
-                job.get("description"), job.get("match_score", 0.0), scraped_at,
-                posted_at, last_seen_at
+                desc, score, scraped_at,
+                posted_at, last_seen_at, fp
             ))
             return conn.execute(
                 "SELECT changes()"
@@ -257,47 +289,69 @@ def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
 
 def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
     """
-    Batch inserts multiple job dicts using executemany in a single connection.
-    Updates last_seen_at on conflict.
+    Batch inserts multiple job dicts in a single connection.
+    Deduplicates cross-platform listings using fingerprints, keeping the richer description
+    and updating last_seen_at.
     Returns the count of successfully inserted rows.
     """
     if not jobs:
         return 0
 
-    now_iso = datetime.now().isoformat()
-    rows = []
-    for job in jobs:
-        jid = str(job.get("job_id") or job.get("id", ""))
-        src = str(job.get("source", ""))
-        title = str(job.get("title", ""))
-        if not jid or not src or not title:
-            continue
-        tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
-        scraped_at = job.get("scraped_at") or now_iso
-        posted_at = job.get("posted_at")
-        last_seen_at = job.get("last_seen_at") or now_iso
-        score = float(job.get("match_score") or job.get("score") or 0.0)
-        rows.append((
-            jid, src, title,
-            job.get("company"), job.get("location"), job.get("duration"),
-            job.get("stipend"), str(job.get("url", "#")), tags_json,
-            job.get("description"), score, scraped_at, posted_at, last_seen_at
-        ))
+    from utils.dedup import fingerprint
 
-    if not rows:
-        return 0
+    now_iso = datetime.now().isoformat()
+    inserted_count = 0
 
     with get_conn(db_path) as conn:
-        cursor = conn.cursor()
-        cursor.executemany("""
-            INSERT INTO jobs
-                (job_id, source, title, company, location, duration,
-                 stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(job_id, source) DO UPDATE SET
-                last_seen_at = excluded.last_seen_at
-        """, rows)
-        return cursor.rowcount if (cursor.rowcount and cursor.rowcount > 0) else len(rows)
+        for job in jobs:
+            jid = str(job.get("job_id") or job.get("id", ""))
+            src = str(job.get("source", ""))
+            title = str(job.get("title", ""))
+            if not jid or not src or not title:
+                continue
+
+            fp = job.get("fingerprint") or fingerprint(job)
+            tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
+            scraped_at = job.get("scraped_at") or now_iso
+            posted_at = job.get("posted_at")
+            last_seen_at = job.get("last_seen_at") or now_iso
+            desc = job.get("description") or ""
+            score = float(job.get("match_score") or job.get("score") or 0.0)
+
+            existing = conn.execute(
+                "SELECT id, description, match_score FROM jobs WHERE fingerprint = ? LIMIT 1",
+                (fp,)
+            ).fetchone()
+
+            if existing:
+                exist_id, exist_desc, exist_score = existing
+                exist_desc = exist_desc or ""
+                new_desc = desc if len(desc) > len(exist_desc) else exist_desc
+                new_score = max(score, float(exist_score or 0.0))
+                conn.execute("""
+                    UPDATE jobs
+                    SET description = ?, last_seen_at = ?, match_score = ?
+                    WHERE id = ?
+                """, (new_desc, last_seen_at, new_score, exist_id))
+            else:
+                conn.execute("""
+                    INSERT INTO jobs
+                        (job_id, source, title, company, location, duration,
+                         stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at, fingerprint)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(job_id, source) DO UPDATE SET
+                        last_seen_at = excluded.last_seen_at,
+                        description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                        fingerprint = excluded.fingerprint
+                """, (
+                    jid, src, title,
+                    job.get("company"), job.get("location"), job.get("duration"),
+                    job.get("stipend"), str(job.get("url", "#")), tags_json,
+                    desc, score, scraped_at, posted_at, last_seen_at, fp
+                ))
+                inserted_count += 1
+
+    return inserted_count
 
 
 def get_unnotified_jobs(

@@ -265,6 +265,55 @@ class TestPhase1Core(unittest.TestCase):
             row = conn.execute("SELECT 1 FROM jobs WHERE job_id = 'test_d4_ancient_70d'").fetchone()
             self.assertIsNone(row, "Ancient unsaved job should have been purged")
 
+    def test_cross_platform_deduplication_d5(self):
+        # D5: Two listings of the same role across different sources must collapse into one
+        from database.db import init_db, insert_jobs, get_conn
+        from utils.dedup import fingerprint
+        init_db()
+
+        # Job 1 from LinkedIn: short description, Pvt Ltd
+        job_linkedin = {
+            "job_id": "test_d5_li_01",
+            "source": "linkedin",
+            "title": "Data Analyst Intern",
+            "company": "Acme Pvt Ltd",
+            "location": "Bangalore, India",
+            "url": "https://linkedin.com/jobs/view/123",
+            "description": "Short linkedin desc",
+            "match_score": 75.0,
+        }
+        # Job 2 from Internshala: long description, Ltd.
+        job_internshala = {
+            "job_id": "test_d5_is_02",
+            "source": "internshala",
+            "title": "Data Analyst Internship",
+            "company": "Acme Ltd.",
+            "location": "Bangalore",
+            "url": "https://internshala.com/internship/detail/456",
+            "description": "Comprehensive full description with detailed responsibilities and requirements.",
+            "match_score": 85.0,
+        }
+
+        # Verify fingerprints match
+        fp1 = fingerprint(job_linkedin)
+        fp2 = fingerprint(job_internshala)
+        self.assertEqual(fp1, fp2, f"Fingerprints should match: {fp1} != {fp2}")
+
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE fingerprint = ?", (fp1,))
+
+        # Insert both via batch insert_jobs
+        count = insert_jobs([job_linkedin, job_internshala])
+        self.assertEqual(count, 1, f"Expected 1 new job inserted due to dedup, got {count}")
+
+        with get_conn() as conn:
+            rows = conn.execute("SELECT id, title, description, match_score FROM jobs WHERE fingerprint = ?", (fp1,)).fetchall()
+            self.assertEqual(len(rows), 1, "Expected exactly 1 row in DB for shared fingerprint")
+            # Richer description must be preserved
+            self.assertIn("Comprehensive full description", rows[0][2])
+            # Higher score should be kept
+            self.assertEqual(rows[0][3], 85.0)
+
 
 if __name__ == "__main__":
     unittest.main()
