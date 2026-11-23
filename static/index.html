@@ -1105,11 +1105,24 @@ function ScoreRing({score,size=48}){
   );
 }
 
-function Toast({msg,type,onClose}){
-  useEffect(()=>{const t=setTimeout(onClose,3500);return()=>clearTimeout(t)},[]);
+function Toast({msg,type,action,actionLabel,onClose}){
+  useEffect(()=>{const t=setTimeout(onClose,action?5000:3500);return()=>clearTimeout(t)},[]);
   const e={success:'✓',error:'✕',info:'·'}[type]||'·';
   const c={success:'#22c55e',error:'#ef4444',info:'#818cf8'}[type]||'#818cf8';
-  return <div className="toast"><span style={{color:c,fontWeight:800,fontSize:15}}>{e}</span><span>{msg}</span></div>;
+  return (
+    <div className="toast" style={{display:'flex',alignItems:'center',gap:8}}>
+      <span style={{color:c,fontWeight:800,fontSize:15}}>{e}</span>
+      <span>{msg}</span>
+      {action && actionLabel && (
+        <button onClick={()=>{ action(); onClose(); }} style={{
+          background:'#38bdf8',color:'#0f172a',border:'none',borderRadius:4,
+          padding:'3px 8px',fontSize:12,fontWeight:700,cursor:'pointer',marginLeft:6
+        }}>
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function Skels(){
@@ -1815,6 +1828,7 @@ function FitBreakdownModal({job, onClose}){
 function JobCard({job,onSave,idx,onOpenPitch,onOpenFit,showToast}){
   const [saved,setSaved]=useState(job.is_saved);
   const [saving,setSaving]=useState(false);
+  const [hidden,setHidden]=useState(false);
   const [expanded,setExpanded]=useState(false);
   const ref=useRef();
   useEffect(()=>{const delay = Math.min(idx, 12) * 30; const t=setTimeout(()=>ref.current&&ref.current.classList.add('vis'),delay);return()=>clearTimeout(t)},[idx]);
@@ -1838,6 +1852,30 @@ function JobCard({job,onSave,idx,onOpenPitch,onOpenFit,showToast}){
       setSaving(false);
     }
   }
+  async function handleHide(){
+    setHidden(true);
+    const jid = job.id || job.job_id;
+    try {
+      await api.post(`/api/jobs/${jid}/hide`, {});
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) {
+        toastFn('Job hidden', 'info', async () => {
+          try {
+            await api.post(`/api/jobs/${jid}/unhide`, {});
+            setHidden(false);
+            if (toastFn) toastFn('Job restored', 'success');
+          } catch(e) {
+            if (toastFn) toastFn('Could not restore job', 'error');
+          }
+        }, 'Undo');
+      }
+    } catch(err) {
+      setHidden(false);
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) toastFn(err.message || 'Could not hide job', 'error');
+    }
+  }
+  if (hidden) return null;
   const score=Math.round(job.score||job.match_score||0);
   const tags=parseTags(job.skills_matched||job.tags);
   const jtype=getJobType(job);
@@ -2020,6 +2058,14 @@ function JobCard({job,onSave,idx,onOpenPitch,onOpenFit,showToast}){
                 cursor:'pointer',fontFamily:'DM Sans',transition:'all .2s'
               }}>
               {saving?<span className="spinner spinner-d"/>:(saved?(<><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginRight:4}}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>Saved</>):(<><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginRight:4}}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>Save</>))}
+            </button>
+            <button onClick={handleHide} title="Not interested / Hide this job"
+              style={{
+                background:'var(--g50)',color:'var(--g500)',
+                border:'1.5px solid var(--g200)',borderRadius:8,padding:'8px 12px',
+                fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:'DM Sans',transition:'all .2s'
+              }}>
+              Hide
             </button>
           </div>
         </div>
@@ -2546,6 +2592,7 @@ function JobsTab({showToast,mode,pipeline}){
                 idx={i}
                 onOpenPitch={job=>setPitchJob(job)}
                 onOpenFit={job=>setFitJob(job)}
+                showToast={showToast}
               />
             ))}
             {visibleCount < sorted.length && (
@@ -3860,7 +3907,7 @@ function App(){
     document.documentElement.setAttribute('data-theme',theme);
   },[theme]);
 
-  const showToast=(msg,type='info')=>setToast({msg,type,id:Date.now()});
+  const showToast=(msg,type='info',action=null,actionLabel=null)=>setToast({msg,type,action,actionLabel,id:Date.now()});
   window.showToast = showToast;
 
   useEffect(()=>{
@@ -3924,7 +3971,7 @@ function App(){
           </div>
         </nav>
         <Hero onStart={()=>setView('app')}/>
-        {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} onClose={()=>setToast(null)}/>}
+        {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} action={toast.action} actionLabel={toast.actionLabel} onClose={()=>setToast(null)}/>}
       </>
     );
   }
@@ -4026,7 +4073,7 @@ function App(){
               findRunning={pipeline.isRunning}
             />}
       </div>
-      {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} onClose={()=>setToast(null)}/>}
+      {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} action={toast.action} actionLabel={toast.actionLabel} onClose={()=>setToast(null)}/>}
       <SkillFlashCards skills={profile?.skills?.technical||[]} visible={showFlashCards} onDismiss={()=>setShowFlashCards(false)}/>
       {/* Email notification popup */}
       {showEmailPopup&&(

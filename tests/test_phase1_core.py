@@ -861,9 +861,67 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("api.patch('/api/tracker/'+id,{stage})", html)
         self.assertIn("api.delete('/api/tracker/'+id)", html)
 
+    def test_job_hide_and_unhide_f6(self):
+        # F6: Hide & Unhide endpoints, get_jobs_filtered exclusion, and UI Hide button with Undo toast
+        from web_portal import app
+        from database.db import insert_job, get_jobs_filtered, unhide_job, get_conn
+
+        import uuid
+        jid = f"f6_job_{uuid.uuid4().hex[:8]}"
+        # 1. Insert test job
+        job_data = {
+            "job_id": jid,
+            "title": f"F6 Test Engineer {jid}",
+            "company": "Hideable Corp",
+            "url": f"https://example.com/{jid}",
+            "source": "devfolio",
+            "match_score": 90.0,
+            "skills_matched": "python, react",
+        }
+        inserted = insert_job(job_data)
+        self.assertTrue(inserted)
+        from database.db import get_job_by_id
+        job = get_job_by_id(jid)
+        self.assertIsNotNone(job)
+        test_pk = job["id"]
+
+        client = app.test_client()
+
+        # 2. Hide endpoint
+        resp = client.post(f"/api/jobs/{test_pk}/hide")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json().get("hidden"))
+
+        # 3. get_jobs_filtered excludes hidden jobs by default
+        jobs_default = get_jobs_filtered(min_score=80.0, limit=100, include_hidden=False)
+        self.assertNotIn(int(test_pk), [j["id"] for j in jobs_default])
+
+        # 4. include_hidden=True returns the hidden job
+        jobs_with_hidden = get_jobs_filtered(min_score=80.0, limit=100, include_hidden=True)
+        self.assertIn(int(test_pk), [j["id"] for j in jobs_with_hidden])
+
+        # 5. Unhide endpoint
+        resp_unhide = client.post(f"/api/jobs/{test_pk}/unhide")
+        self.assertEqual(resp_unhide.status_code, 200)
+        self.assertFalse(resp_unhide.get_json().get("hidden"))
+
+        # 6. Now get_jobs_filtered includes it again
+        jobs_restored = get_jobs_filtered(min_score=80.0, limit=100, include_hidden=False)
+        self.assertIn(int(test_pk), [j["id"] for j in jobs_restored])
+
+        # 7. Frontend check
+        with open("static/index.html", "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("handleHide", html)
+        self.assertIn("/hide", html)
+        self.assertIn("/unhide", html)
+        self.assertIn("Job hidden", html)
+        self.assertIn("Undo", html)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

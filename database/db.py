@@ -642,12 +642,14 @@ def get_jobs_filtered(
     source: Optional[str] = None,
     limit: int = 200,
     offset: int = 0,
+    include_hidden: bool = False,
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """
     High-performance indexed query filtering by date cutoff and match score at SQL level.
     Portals (PMIS, official government) are always preserved.
     Excludes jobs unseen for >14 days unless is_saved = 1 or source is portal/pmis/static.
+    Excludes hidden jobs unless include_hidden is True.
     """
     from datetime import datetime, timedelta
 
@@ -662,6 +664,13 @@ def get_jobs_filtered(
                OR source LIKE '%static%')
     """
     params: list[Any] = [min_score, cutoff_14d]
+
+    if not include_hidden:
+        query += """
+          AND CAST(id AS TEXT) NOT IN (SELECT job_id FROM feedback WHERE action = 'hide')
+          AND (job_id IS NULL OR job_id NOT IN (SELECT job_id FROM feedback WHERE action = 'hide'))
+        """
+
 
     if days is not None and days > 0:
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
@@ -851,6 +860,20 @@ def record_feedback(job_id: str, action: str, db_path: Optional[str] = None) -> 
             (str(job_id), action)
         )
         return True
+
+
+def unhide_job(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) -> bool:
+    """
+    Remove hide feedback entries for a given job ID or primary key.
+    """
+    jid = str(job_id_or_pk)
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "DELETE FROM feedback WHERE (job_id = ? OR job_id = CAST(? AS TEXT)) AND action = 'hide'",
+            (jid, jid)
+        )
+        return True
+
 
 
 def get_feedback_rows(db_path: Optional[str] = None) -> list[dict]:

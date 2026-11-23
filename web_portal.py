@@ -36,7 +36,7 @@ from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
     toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
-    get_job_by_id, safe_int
+    get_job_by_id, safe_int, record_feedback, unhide_job
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
 from scrapers.company_scraper import scrape_linkedin
@@ -856,6 +856,7 @@ def get_jobs():
     source       = request.args.get("source",       "")
     search       = request.args.get("search",       "")
     hide_expired = request.args.get("hide_expired", "1") == "1"
+    include_hidden = request.args.get("include_hidden", "0") == "1"
     days         = request.args.get("days",         None, type=int)
     job_type     = request.args.get("job_type",     "")
 
@@ -866,6 +867,7 @@ def get_jobs():
         min_score=float(min_score or 0.0),
         source=source if source else None,
         limit=fetch_limit,
+        include_hidden=include_hidden,
     )
 
     classified_jobs = []
@@ -1162,6 +1164,29 @@ def save_job(job_id):
     currently_saved = bool(job.get("is_saved", 0))
     toggle_saved(job_id, not currently_saved)
     return jsonify({"success": True, "saved": not currently_saved})
+
+
+@app.route("/api/jobs/<job_id>/hide", methods=["POST"])
+def hide_job(job_id):
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    record_feedback(str(job["id"]), "hide")
+    if job.get("job_id") and str(job["job_id"]) != str(job["id"]):
+        record_feedback(str(job["job_id"]), "hide")
+    return jsonify({"success": True, "hidden": True, "job_id": job["id"]})
+
+
+@app.route("/api/jobs/<job_id>/unhide", methods=["POST"])
+def unhide_job_route(job_id):
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    unhide_job(str(job["id"]))
+    if job.get("job_id"):
+        unhide_job(str(job["job_id"]))
+    return jsonify({"success": True, "hidden": False, "job_id": job["id"]})
+
 
 
 # ── Stats API ─────────────────────────────────────────────────────────────────
