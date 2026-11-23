@@ -120,8 +120,33 @@ class TestPhase4Scrapers(unittest.TestCase):
             self.assertIn("timeout=90", content)
             self.assertIn("cancel_futures=True", content)
 
+    def test_disabled_scraper_logged_as_disabled_and_empty_as_empty_b7(self):
+        # B7: Scrape log shows 'disabled' for inactive scrapers, and 0 results log as 'empty' not 'success'
+        from database.db import init_db, get_conn
+        import main
+        init_db()
+
+        # Test disabled scraper runner
+        jobs_naukri = main._run_scraper_task("Naukri", naukri.scrape, [], "job")
+        self.assertEqual(jobs_naukri, [])
+
+        # Test active scraper returning 0 jobs
+        dummy_empty_fn = lambda keywords=None: []
+        jobs_empty = main._run_scraper_task("DummyEmpty", dummy_empty_fn, [], "job")
+        self.assertEqual(jobs_empty, [])
+
+        with get_conn() as conn:
+            row_disabled = conn.execute("SELECT status FROM scrape_logs WHERE source='naukri' ORDER BY id DESC LIMIT 1").fetchone()
+            row_empty = conn.execute("SELECT status FROM scrape_logs WHERE source='dummyempty' ORDER BY id DESC LIMIT 1").fetchone()
+
+        self.assertIsNotNone(row_disabled)
+        self.assertEqual(row_disabled["status"], "disabled")
+        self.assertIsNotNone(row_empty)
+        self.assertEqual(row_empty["status"], "empty")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

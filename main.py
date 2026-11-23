@@ -113,10 +113,37 @@ def get_active_keywords(profile: dict = None, base_keywords: list = None) -> lis
     return active[:20]
 
 
+def _run_scraper_task(name, fn, kw, jtype):
+    mod = getattr(fn, "__module__", None)
+    is_enabled = getattr(fn, "ENABLED", True)
+    if mod and sys.modules.get(mod):
+        is_enabled = getattr(sys.modules[mod], "ENABLED", is_enabled)
+    if not is_enabled:
+        logger.info("  %s → disabled", name)
+        log_scrape(name.lower(), "disabled", jobs_found=0, message="Scraper is disabled")
+        return []
+
+    try:
+        try:
+            jobs = fn(keywords=kw)
+        except TypeError:
+            jobs = fn(keywords=kw[:3] if kw else [])
+        for j in jobs:
+            j.setdefault("job_type", jtype)
+        logger.info("  %s → %d listings", name, len(jobs))
+        status = "success" if len(jobs) > 0 else "empty"
+        log_scrape(name.lower(), status, len(jobs))
+        return jobs
+    except Exception as e:
+        logger.error("  %s failed: %s", name, e)
+        log_scrape(name.lower(), "error", message=str(e))
+        return []
+
+
 def run_pipeline(
     send_telegram: bool = True,
-    send_email:    bool = True,
-    digest_only:   bool = False,
+    send_email: bool = True,
+    digest_only: bool = False,
 ) -> dict:
     """
     Full Searchy pipeline. Returns a summary dict with counts.
@@ -130,19 +157,20 @@ def run_pipeline(
     init_db()
 
     # ── Step 2: Load user profile ─────────────────────────────────────────────
-    try:
-        profile = load_profile()
-        logger.info("Profile loaded: %s | Skills: %d",
-                    profile.get("name"), len(profile.get("summary", {}).get("all_skills", [])))
-    except FileNotFoundError:
-        logger.error("No profile.json found. Run: python utils/resume_parser.py <resume.pdf>")
+    profile = load_profile()
+    if not profile:
+        logger.error("No profile found. Run with --parse-resume <file.pdf> first.")
         return {"error": "no_profile"}
+
+    logger.info("Profile loaded for: %s (%s)",
+                profile.get("name", "Unknown"), profile.get("college", "Unknown"))
 
     active_keywords = get_active_keywords(profile, SCRAPE_KEYWORDS)
     logger.info("Dynamic scrape keywords (%d active): %s", len(active_keywords), ", ".join(active_keywords[:8]))
 
     # ── Step 3: Scrape all sources in parallel ────────────────────────────────
     from concurrent.futures import ThreadPoolExecutor, as_completed
+
 
     scraper_configs = [
         ("Internshala", scrape_internshala, active_keywords, "internship"),
@@ -157,26 +185,11 @@ def run_pipeline(
         ("OpenJobs",    lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), active_keywords, "job"),
     ]
 
-    def _run(name, fn, kw, jtype):
-        try:
-            try:
-                jobs = fn(keywords=kw)
-            except TypeError:
-                jobs = fn(keywords=kw[:3])
-            for j in jobs:
-                j.setdefault("job_type", jtype)
-            logger.info("  %s → %d listings", name, len(jobs))
-            log_scrape(name.lower(), "success", len(jobs))
-            return jobs
-        except Exception as e:
-            logger.error("  %s failed: %s", name, e)
-            log_scrape(name.lower(), "error", message=str(e))
-            return []
-
     all_raw_jobs = []
     executor = ThreadPoolExecutor(max_workers=7)
     try:
-        futures = {executor.submit(_run, n, fn, kw, jt): n for n, fn, kw, jt in scraper_configs}
+        futures = {executor.submit(_run_scraper_task, n, fn, kw, jt): n for n, fn, kw, jt in scraper_configs}
+
         try:
             for future in as_completed(futures, timeout=90):
                 try:

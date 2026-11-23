@@ -13,7 +13,7 @@
 </p>
 
 > **Most job boards make you search. JobSearchy searches for you.**  
-> Upload your resume once &rarr; scrapes verified jobs across 9 platforms &rarr; AI scores every job 0–100 with skill coverage against your resume &rarr; dispatches instant WhatsApp and HTML email digests.
+> Upload your resume once &rarr; scrapes verified jobs across 8 active platforms &rarr; AI scores every job 0–100 with skill coverage against your resume &rarr; dispatches instant WhatsApp and HTML email digests.
 
 **🌐 Production Deployment:** [jobsearchy.onrender.com](https://jobsearchy.onrender.com)
 
@@ -25,8 +25,9 @@
 
 ## 🎯 Key Capabilities
 
-- **⚡ Multi-Engine Scraping (9 Portals in Parallel):**
-  Scrapes active listings across Internshala, LinkedIn, Wellfound, Unstop, Devfolio, HackerEarth, Naukri, verified Government portals (AICTE, ISRO, DRDO, IITs, NITI Aayog), and the official Prime Minister Internship Scheme (PMIS).
+- **⚡ Multi-Engine Scraping Fleet (8 Platforms in Parallel):**
+  Scrapes active listings across Internshala, LinkedIn, Unstop, Devfolio, HackerEarth, OpenJobs (Jobicy/Arbeitnow), verified Government portals (AICTE, ISRO, DRDO, IITs, NITI Aayog), and the official Prime Minister Internship Scheme (PMIS) — with inactive adapters for Naukri and Wellfound preserved.
+
 - **📅 Real-Time Search Range Slider & Days Filter:**
   Adjust search window seamlessly (`Today`, `3d`, `7d`, `15d`, `30d`) from the drawer slider or top filter pills. Only listings within your requested range are displayed and emailed.
 - **🏛️ 100% Verified Government Opportunities:**

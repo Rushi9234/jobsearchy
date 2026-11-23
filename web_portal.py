@@ -628,6 +628,14 @@ def run_pipeline_thread(days=7):
 
 
 def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
+    mod = getattr(scraper_fn, "__module__", None)
+    is_enabled = getattr(scraper_fn, "ENABLED", True)
+    if mod and sys.modules.get(mod):
+        is_enabled = getattr(sys.modules[mod], "ENABLED", is_enabled)
+    if not is_enabled:
+        log_scrape(source_name.lower(), "disabled", jobs_found=0, message="Scraper is disabled")
+        return []
+
     try:
         try:
             jobs = scraper_fn(keywords=keywords, days=days)
@@ -638,10 +646,14 @@ def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
                 jobs = scraper_fn(keywords=keywords[:3] if keywords else [])
         for j in jobs:
             j.setdefault("job_type", default_job_type)
+        status = "success" if len(jobs) > 0 else "empty"
+        log_scrape(source_name.lower(), status, len(jobs))
         return jobs
     except Exception as e:
         print(f"[{source_name}] scraper error: {e}")
+        log_scrape(source_name.lower(), "error", message=str(e))
         return []
+
 
 
 @app.route("/api/run-pipeline", methods=["POST"])
