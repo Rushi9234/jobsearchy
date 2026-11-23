@@ -702,43 +702,58 @@ def classify_job(j: dict) -> str:
     stipend = (j.get("stipend") or "").lower()
     duration = (j.get("duration") or "").lower()
     tags = " ".join(j.get("tags", []) if isinstance(j.get("tags"), list) else []).lower()
-    combined = f"{title} {company} {src} {tags}"
 
     # 1. HACKATHONS & COMPETITIONS
-    if any(s in src for s in ["unstop", "devfolio", "hackerearth"]) or \
-       any(k in combined for k in ["hackathon", "challenge", "competition", "datathon", "ideathon", "sprint", "buildathon", "ctf"]):
+    # Must come from a hackathon source OR have specific hackathon keywords in title/tags
+    # Avoid loose words like 'sprint' matching full-time jobs (e.g. 'Product Sprint Lead')
+    hackathon_platforms = ["unstop", "devfolio", "hackerearth"]
+    hackathon_keywords = [
+        "hackathon", "challenge", "competition", "datathon", "ideathon",
+        "buildathon", "code sprint", "ctf"
+    ]
+    is_hackathon_platform = any(s in src for s in hackathon_platforms)
+    has_hackathon_title = any(k in title for k in hackathon_keywords) or any(k in tags for k in hackathon_keywords)
+    if is_hackathon_platform or has_hackathon_title:
         return "hackathon"
 
     # 2. REAL GOVERNMENT / PMIS
-    govt_entities = [
-        "pm internship scheme", "pminternship", "pmis", "ministry of",
-        "niti aayog", "isro", "drdo", "aicte", "csir", "nabard", "nic.in",
-        "meity", "rbi", "sebi", "bhel", "ongc", "iocl", "ntpc", "sail", "hal",
-        "national career service", "upsc", "ssc", "government of india", "govt of",
-        "iit kanpur", "iit roorkee", "iit bombay", "iit delhi", "iit madras", "iit kharagpur",
-        "dst-inspire", "icar", "nielit", "dst", "c-dac"
+    # First priority: check official government domain in URL (.gov.in or .nic.in)
+    is_govt_domain = any(d in url for d in [
+        ".gov.in", ".nic.in", "pminternship.mca.gov.in", "aicte-india.org",
+        "niti.gov.in", "isro.gov.in", "drdo.gov.in", "csir.res.in",
+        "surge.iitk.ac.in", "spark.iitr.ac.in", "sebi.gov.in", "rbi.org.in",
+        "nabard.org", "icar.org.in"
+    ])
+
+    govt_multi_word = [
+        "pm internship scheme", "pminternship", "ministry of", "government of india",
+        "govt of", "national career service", "dst-inspire", "niti aayog",
+        "all india council for technical education", "iit kanpur", "iit roorkee",
+        "iit bombay", "iit delhi", "iit madras", "iit kharagpur"
     ]
-    is_govt_source = any(s in src for s in ["pmis", "niti_aayog", "mygov", "aicte", "govt_portal", "linkedin_govt"]) or \
-                     any(d in url for d in [
-                         "pminternship.mca.gov.in", "aicte-india.org", "niti.gov.in", "gov.in",
-                         "nic.in", "isro.gov.in", "drdo.gov.in", "csir.res.in", "surge.iitk.ac.in",
-                         "spark.iitr.ac.in", "sebi.gov.in", "rbi.org.in", "nabard.org", "nielit.gov.in", "icar.org.in"
-                     ])
-    is_govt_company = any(k in company for k in govt_entities)
-    is_govt_title = any(k in title for k in govt_entities)
+    # Short acronyms MUST match whole words with word boundaries (\b) so 'hal' doesn't match 'shalimar'
+    govt_short_acronyms_pattern = r"\b(isro|drdo|aicte|csir|nabard|meity|rbi|sebi|bhel|ongc|iocl|ntpc|sail|hal|upsc|ssc|nielit|dst|c-dac|pmis)\b"
+
+    is_govt_source = any(s in src for s in ["pmis", "niti_aayog", "mygov", "aicte", "govt_portal", "linkedin_govt"])
+
+    comp_title = f"{company} {title}"
+    has_govt_multi = any(k in comp_title for k in govt_multi_word)
+    has_govt_regex = bool(re.search(govt_short_acronyms_pattern, comp_title, re.IGNORECASE))
+
     private_signals = [
         "pvt ltd", "pvt. ltd", "private limited", "ltd.", "llp", "inc.",
         "technologies", "consultancy", "solutions", "wedding", "elevate labs",
         "corporation private", "services pvt"
     ]
     is_private_co = any(p in company for p in private_signals)
-    is_official_override = any(g in company or g in title for g in [
+    is_official_override = is_govt_domain or any(g in comp_title for g in [
         "government of india", "ministry of", "isro", "drdo", "aicte",
         "niti aayog", "pm internship", "pminternship", "iit kanpur", "iit roorkee"
     ])
 
-    if (is_govt_source or is_govt_company or is_govt_title) and (not is_private_co or is_official_override):
+    if (is_govt_domain or is_govt_source or has_govt_multi or has_govt_regex) and (not is_private_co or is_official_override):
         return "govt"
+
 
     # 3. INTERNSHIP vs FULL-TIME JOB
     intern_keywords = ["intern", "internship", "trainee", "apprentice", "fellow", "fellowship"]

@@ -107,8 +107,13 @@ class TestGovtAndRange(unittest.TestCase):
                 any(p in company for p in ["pvt ltd", "private limited", "wedding", "elevate labs"]),
                 f"Private company found in govt list: {company}"
             )
-        resp.close()
+    def test_govt_and_hackathon_false_positives_b3(self):
+        # B3: Tests pass for 'Bluebex Pvt Ltd' (private), 'Shalimar Tech' (private), and 'Product Sprint Lead' (job)
+        self.assertNotEqual(classify_job({"company": "Shalimar Tech", "title": "Software Engineer"}), "govt")
+        self.assertNotEqual(classify_job({"company": "Bluebex Pvt Ltd", "title": "Associate"}), "govt")
+        self.assertEqual(classify_job({"company": "Acme Inc", "title": "Product Sprint Lead"}), "job")
 
 
 if __name__ == "__main__":
     unittest.main()
+
