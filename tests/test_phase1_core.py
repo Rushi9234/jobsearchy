@@ -822,6 +822,26 @@ class TestPhase1Core(unittest.TestCase):
         # 4. Safe access to profile
         self.assertIn("if(res && res.profile)", html)
 
+    def test_pagination_sort_and_animation_cap_f4(self):
+        # F4: JobsTab implements visibleCount (default 30), Load more button, sortBy (score/date), and capped animation delay
+        with open("static/index.html", "r", encoding="utf-8") as f:
+            html = f.read()
+
+        # 1. visibleCount and sortBy states
+        self.assertIn("const [visibleCount,setVisibleCount]=useState(30);", html)
+        self.assertIn("const [sortBy,setSortBy]=useState('score');", html)
+
+        # 2. Sort dropdown
+        self.assertIn("<option value=\"score\">Best Match</option>", html)
+        self.assertIn("<option value=\"date\">Newest</option>", html)
+
+        # 3. Load more button
+        self.assertIn("Load more ({sorted.length - visibleCount} remaining)", html)
+        self.assertIn("setVisibleCount(c=>c+30)", html)
+
+        # 4. Animation delay capped at min(idx, 12) * 30ms
+        self.assertIn("Math.min(idx, 12) * 30", html)
+
 
 if __name__ == "__main__":
     unittest.main()
