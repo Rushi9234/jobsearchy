@@ -156,6 +156,53 @@ def mark_seen(job_id: str, source: str, db_path: Optional[str] = None) -> None:
         )
 
 
+def mark_seen_many(pairs: list[tuple[str, str]], db_path: Optional[str] = None) -> None:
+    """Batch-marks multiple (job_id, source) tuples as seen in a single connection."""
+    if not pairs:
+        return
+    clean_pairs = [(str(p[0]), str(p[1])) for p in pairs if p and p[0] and p[1]]
+    if not clean_pairs:
+        return
+    with get_conn(db_path) as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO seen_jobs (job_id, source) VALUES (?, ?)",
+            clean_pairs
+        )
+
+
+def filter_unseen(jobs: list[dict], db_path: Optional[str] = None) -> list[dict]:
+    """
+    Filters a list of job dicts in batches, returning only those not yet in seen_jobs.
+    Executes in a single database connection using chunked queries to avoid N+1 roundtrips.
+    """
+    if not jobs:
+        return []
+
+    pairs = [
+        (str(j.get("job_id") or j.get("id", "")), str(j.get("source", "")))
+        for j in jobs
+        if (j.get("job_id") or j.get("id")) and j.get("source")
+    ]
+    if not pairs:
+        return jobs
+
+    seen_set = set()
+    with get_conn(db_path) as conn:
+        chunk_size = 200
+        for i in range(0, len(pairs), chunk_size):
+            chunk = pairs[i:i + chunk_size]
+            clause = " OR ".join(["(job_id=? AND source=?)"] * len(chunk))
+            params = [item for pair in chunk for item in pair]
+            rows = conn.execute(f"SELECT job_id, source FROM seen_jobs WHERE {clause}", params).fetchall()
+            for r in rows:
+                seen_set.add((str(r[0]), str(r[1])))
+
+    return [
+        j for j in jobs
+        if (str(j.get("job_id") or j.get("id", "")), str(j.get("source", ""))) not in seen_set
+    ]
+
+
 def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
     """
     Insert a job dict. Returns True if inserted (new), False if duplicate.
@@ -182,6 +229,46 @@ def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
             ).fetchone()[0] > 0
     except sqlite3.IntegrityError:
         return False
+
+
+def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
+    """
+    Batch inserts multiple job dicts using executemany in a single connection.
+    Returns the count of successfully inserted rows.
+    """
+    if not jobs:
+        return 0
+
+    now_iso = datetime.now().isoformat()
+    rows = []
+    for job in jobs:
+        jid = str(job.get("job_id") or job.get("id", ""))
+        src = str(job.get("source", ""))
+        title = str(job.get("title", ""))
+        if not jid or not src or not title:
+            continue
+        tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
+        scraped_at = job.get("scraped_at") or now_iso
+        score = float(job.get("match_score") or job.get("score") or 0.0)
+        rows.append((
+            jid, src, title,
+            job.get("company"), job.get("location"), job.get("duration"),
+            job.get("stipend"), str(job.get("url", "#")), tags_json,
+            job.get("description"), score, scraped_at
+        ))
+
+    if not rows:
+        return 0
+
+    with get_conn(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.executemany("""
+            INSERT OR IGNORE INTO jobs
+                (job_id, source, title, company, location, duration,
+                 stipend, url, tags, description, match_score, scraped_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """, rows)
+        return cursor.rowcount if (cursor.rowcount and cursor.rowcount > 0) else len(rows)
 
 
 def get_unnotified_jobs(

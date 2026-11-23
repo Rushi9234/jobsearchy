@@ -114,7 +114,66 @@ class TestPhase1Core(unittest.TestCase):
         self.assertEqual(row_beta["is_notified"], 1)
         self.assertEqual(row_alpha["is_notified"], 0)
 
+    def test_batch_db_operations_d1(self):
+        # D1: Batch operations filter_unseen, insert_jobs, mark_seen_many
+        from database.db import filter_unseen, insert_jobs, mark_seen_many, get_conn, init_db
+        from unittest.mock import patch
+        init_db()
+
+        test_batch = [
+            {
+                "job_id": f"batch_d1_{i}",
+                "source": "internshala",
+                "title": f"Software Engineer {i}",
+                "company": "Batch Corp",
+                "url": f"https://example.com/job/{i}",
+                "match_score": 80.0,
+                "scraped_at": "2026-04-18T10:00:00Z"
+            }
+            for i in range(50)
+        ]
+
+        # Clean any leftover test rows
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id LIKE 'batch_d1_%'")
+            conn.execute("DELETE FROM seen_jobs WHERE job_id LIKE 'batch_d1_%'")
+
+        # 1. Initially all 50 must be unseen
+        unseen = filter_unseen(test_batch)
+        self.assertEqual(len(unseen), 50)
+
+        # 2. Batch insert
+        inserted = insert_jobs(test_batch)
+        self.assertEqual(inserted, 50)
+
+        # 3. Batch mark seen
+        pairs = [(j["job_id"], j["source"]) for j in test_batch]
+        mark_seen_many(pairs)
+
+        # 4. Now filter_unseen must return 0
+        unseen_after = filter_unseen(test_batch)
+        self.assertEqual(len(unseen_after), 0)
+
+        # 5. Verify roundtrip efficiency: 50 items must execute in <= 3 connections
+        import database.db as db_mod
+        conn_count = [0]
+        real_get_conn = db_mod.get_conn
+        from contextlib import contextmanager
+        @contextmanager
+        def counting_conn(*args, **kwargs):
+            conn_count[0] += 1
+            with real_get_conn(*args, **kwargs) as c:
+                yield c
+
+        with patch.object(db_mod, "get_conn", side_effect=counting_conn):
+            filter_unseen(test_batch)
+            insert_jobs(test_batch)
+            mark_seen_many(pairs)
+
+        self.assertLessEqual(conn_count[0], 3, f"Too many connections: {conn_count[0]} > 3")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

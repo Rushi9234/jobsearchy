@@ -26,7 +26,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("searchy.main")
 
-from database.db import init_db, insert_job, mark_seen, is_seen, get_unnotified_jobs, \
+from database.db import init_db, insert_job, insert_jobs, mark_seen, mark_seen_many, is_seen, filter_unseen, get_unnotified_jobs, \
     mark_notified, log_scrape, get_stats
 from utils.resume_parser import load_profile, parse_resume, save_profile
 from utils.matcher import batch_score
@@ -220,10 +220,7 @@ def run_pipeline(
     logger.info("Total raw listings: %d", len(all_raw_jobs))
 
     # ── Step 4: Deduplicate against seen_jobs ─────────────────────────────────
-    new_jobs = [
-        j for j in all_raw_jobs
-        if not is_seen(j["job_id"], j["source"])
-    ]
+    new_jobs = filter_unseen(all_raw_jobs)
     logger.info("New (unseen) listings: %d", len(new_jobs))
 
     if not new_jobs:
@@ -240,15 +237,10 @@ def run_pipeline(
                 scored_jobs[0]["match_score"] if scored_jobs else 0)
 
     # ── Step 7: Persist to DB + mark seen ────────────────────────────────────
-    saved_count = 0
-    for job in scored_jobs:
-        if insert_job(job):
-            saved_count += 1
-        mark_seen(job["job_id"], job["source"])
-
-    # Also mark rejected jobs as seen so we don't re-evaluate them
-    for job in rejected:
-        mark_seen(job["job_id"], job["source"])
+    saved_count = insert_jobs(scored_jobs)
+    all_seen_pairs = [(j["job_id"], j["source"]) for j in scored_jobs if j.get("job_id")]
+    all_seen_pairs += [(j["job_id"], j["source"]) for j in rejected if j.get("job_id")]
+    mark_seen_many(all_seen_pairs)
 
     logger.info("Saved %d new jobs to DB", saved_count)
 
