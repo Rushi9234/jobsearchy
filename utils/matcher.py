@@ -47,6 +47,9 @@ W_YEAR      = 0.10
 # M1 Calibration toggle (False preserves genuine scores and prevents inflation)
 CALIBRATE = False
 
+# M5 Semantic Retrieval & Hybrid Flag (False by default)
+HYBRID = os.environ.get("ENABLE_HYBRID", "0") == "1"
+
 INTERNSHIP_KEYWORDS = {"intern", "internship", "trainee", "apprentice", "student"}
 FRESHER_KEYWORDS    = {"fresher", "fresh graduate", "entry level", "0-1 year",
                        "0 year", "recent graduate", "junior"}
@@ -606,7 +609,7 @@ def compute_score(profile: dict, job: dict) -> float:
     return scored[0].get("match_score", 0.0) if scored else 0.0
 
 
-def batch_score(profile: dict, jobs: list) -> list:
+def batch_score(profile: dict, jobs: list, hybrid: bool = None) -> list:
     """
     Score N jobs in one shot. Fits TF-IDF ONCE for all jobs — ~300x faster
     than calling compute_score() N times, and uses ~5x less memory.
@@ -638,6 +641,19 @@ def batch_score(profile: dict, jobs: list) -> list:
             cosines = [_text_overlap_similarity(profile_clean, t) for t in job_texts]
     elif profile_clean:
         cosines = [_text_overlap_similarity(profile_clean, t) for t in job_texts]
+
+    use_hybrid = HYBRID if hybrid is None else hybrid
+    profile_vec = None
+    job_vecs = {}
+    if use_hybrid and profile_clean and jobs:
+        try:
+            from utils.embeddings import embed, compute_job_embeddings
+            p_vecs = embed(profile_clean)
+            if len(p_vecs) > 0:
+                profile_vec = p_vecs[0]
+            job_vecs = compute_job_embeddings(jobs)
+        except Exception as e:
+            logger.warning("Failed computing embeddings for hybrid scoring: %s", e)
 
     for job, job_clean, cos_raw, lf in zip(jobs, job_texts, cosines, length_factors):
         desc = job.get("description") or ""
@@ -707,6 +723,24 @@ def batch_score(profile: dict, jobs: list) -> list:
             "skill_overlap": f"{len(matched)}/{len(all_skills)}",
             "word_count": len(job_clean.split()),
         }
+
+        if use_hybrid and profile_vec is not None:
+            jid = str(job.get("job_id") or job.get("id") or "")
+            j_vec = job_vecs.get(jid)
+            if j_vec is not None and np.linalg.norm(j_vec) > 0 and np.linalg.norm(profile_vec) > 0:
+                emb_cosine = float(np.dot(profile_vec, j_vec))
+                emb_cosine = max(0.0, min(1.0, emb_cosine))
+            else:
+                emb_cosine = 0.0
+
+            existing_score = final_score
+            hybrid_score = round(0.5 * (emb_cosine * 100.0) + 0.5 * existing_score, 2)
+            job["match_score"] = hybrid_score
+            breakdown["hybrid"] = True
+            breakdown["emb_cosine"] = round(emb_cosine * 100.0, 2)
+            breakdown["existing_score"] = existing_score
+            breakdown["total_score"] = hybrid_score
+
         job["breakdown"] = breakdown
         job["breakdown_json"] = json.dumps(breakdown)
 

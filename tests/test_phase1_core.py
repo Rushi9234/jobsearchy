@@ -607,6 +607,55 @@ class TestPhase1Core(unittest.TestCase):
         self.assertEqual(explanation["total_score"], fetched["breakdown"]["total_score"])
         self.assertEqual(explanation["cosine"], fetched["breakdown"]["cosine"])
 
+    def test_semantic_hybrid_retrieval_m5(self):
+        # M5: SentenceTransformer embedding caching and hybrid ranking
+        import numpy as np
+        from utils.embeddings import embed, store_job_embedding, get_job_embeddings
+        from utils.matcher import batch_score
+
+        # 1. Test embedding generation
+        vecs = embed(["Python machine learning developer", "Accountant tax consultant"])
+        self.assertEqual(vecs.shape, (2, 384))
+        # Check normalized (L2 norm ~ 1.0)
+        norm = float(np.linalg.norm(vecs[0]))
+        self.assertAlmostEqual(norm, 1.0, places=3)
+
+        # 2. Test SQLite persistence
+        store_job_embedding("test_m5_embed_job", vecs[0])
+        loaded = get_job_embeddings(["test_m5_embed_job"])
+        self.assertIn("test_m5_embed_job", loaded)
+        self.assertEqual(loaded["test_m5_embed_job"].shape, (384,))
+        self.assertTrue(np.allclose(loaded["test_m5_embed_job"], vecs[0], atol=1e-5))
+
+        # 3. Test hybrid scoring in batch_score
+        profile = {
+            "name": "ML Engineer",
+            "skills": ["python", "machine learning", "pytorch"],
+            "education": [{"degree": "B.Tech"}],
+            "year_of_study": 4,
+            "summary": {"all_skills": ["python", "machine learning", "pytorch"]}
+        }
+        job = {
+            "job_id": "test_m5_embed_job",
+            "title": "Machine Learning Engineer",
+            "company": "DeepTech",
+            "description": "Looking for ML engineer with Python and PyTorch.",
+        }
+
+        # Non-hybrid baseline
+        base_scored = batch_score(profile, [dict(job)], hybrid=False)
+        base_score = base_scored[0]["match_score"]
+
+        # Hybrid score
+        hybrid_scored = batch_score(profile, [dict(job)], hybrid=True)
+        h_job = hybrid_scored[0]
+        self.assertIn("hybrid", h_job["breakdown"])
+        self.assertTrue(h_job["breakdown"]["hybrid"])
+        self.assertIn("emb_cosine", h_job["breakdown"])
+        # Expected: 0.5 * (emb_cosine * 100) + 0.5 * existing_score
+        expected = round(0.5 * (h_job["breakdown"]["emb_cosine"]) + 0.5 * base_score, 2)
+        self.assertAlmostEqual(h_job["match_score"], expected, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()
