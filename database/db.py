@@ -179,6 +179,10 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_class ON jobs(job_class)")
         except Exception:
             pass
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN breakdown_json TEXT")
+        except Exception:
+            pass
 
         # Multi-tenant user, profile, and job score schema (D9)
         conn.execute("""
@@ -242,12 +246,25 @@ def get_job_by_id(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) 
     Prevents full-table scans.
     """
     with get_conn(db_path) as conn:
+        row = None
         if isinstance(job_id_or_pk, int) or (isinstance(job_id_or_pk, str) and job_id_or_pk.isdigit()):
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id_or_pk),)).fetchone()
-            if row:
-                return dict(row)
-        row = conn.execute("SELECT * FROM jobs WHERE job_id = ? LIMIT 1", (str(job_id_or_pk),)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ? LIMIT 1", (str(job_id_or_pk),)).fetchone()
+        if row:
+            res = dict(row)
+            if res.get("tags"):
+                try:
+                    res["tags"] = json.loads(res["tags"])
+                except Exception:
+                    pass
+            if res.get("breakdown_json"):
+                try:
+                    res["breakdown"] = json.loads(res["breakdown_json"])
+                except Exception:
+                    res["breakdown"] = {}
+            return res
+        return None
 
 
 def get_or_create_user(token: str, db_path: Optional[str] = None) -> dict:
@@ -448,6 +465,8 @@ def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
     last_seen_at = job.get("last_seen_at") or scraped_at
     desc = job.get("description") or ""
     score = float(job.get("match_score") or job.get("score") or 0.0)
+    bd = job.get("breakdown")
+    bd_json = json.dumps(bd) if isinstance(bd, dict) else (job.get("breakdown_json") or None)
 
     try:
         with get_conn(db_path) as conn:
@@ -463,25 +482,28 @@ def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
                 new_score = max(score, float(exist_score or 0.0))
                 conn.execute("""
                     UPDATE jobs
-                    SET description = ?, last_seen_at = ?, match_score = ?
+                    SET description = ?, last_seen_at = ?, match_score = ?,
+                        breakdown_json = COALESCE(?, breakdown_json)
                     WHERE id = ?
-                """, (new_desc, last_seen_at, new_score, exist_id))
+                """, (new_desc, last_seen_at, new_score, bd_json, exist_id))
                 return False
 
             conn.execute("""
                 INSERT INTO jobs
                     (job_id, source, title, company, location, duration,
-                     stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at, fingerprint)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     stipend, url, tags, description, match_score, breakdown_json, scraped_at, posted_at, last_seen_at, fingerprint)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id, source) DO UPDATE SET
                     last_seen_at = excluded.last_seen_at,
                     description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                    match_score = excluded.match_score,
+                    breakdown_json = COALESCE(excluded.breakdown_json, jobs.breakdown_json),
                     fingerprint = excluded.fingerprint
             """, (
                 job["job_id"], job["source"], job["title"],
                 job.get("company"), job.get("location"), job.get("duration"),
                 job.get("stipend"), job["url"], tags_json,
-                desc, score, scraped_at,
+                desc, score, bd_json, scraped_at,
                 posted_at, last_seen_at, fp
             ))
             return conn.execute(
@@ -521,6 +543,8 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
             last_seen_at = job.get("last_seen_at") or now_iso
             desc = job.get("description") or ""
             score = float(job.get("match_score") or job.get("score") or 0.0)
+            bd = job.get("breakdown")
+            bd_json = json.dumps(bd) if isinstance(bd, dict) else (job.get("breakdown_json") or None)
 
             existing = conn.execute(
                 "SELECT id, description, match_score FROM jobs WHERE fingerprint = ? LIMIT 1",
@@ -534,24 +558,27 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
                 new_score = max(score, float(exist_score or 0.0))
                 conn.execute("""
                     UPDATE jobs
-                    SET description = ?, last_seen_at = ?, match_score = ?
+                    SET description = ?, last_seen_at = ?, match_score = ?,
+                        breakdown_json = COALESCE(?, breakdown_json)
                     WHERE id = ?
-                """, (new_desc, last_seen_at, new_score, exist_id))
+                """, (new_desc, last_seen_at, new_score, bd_json, exist_id))
             else:
                 conn.execute("""
                     INSERT INTO jobs
                         (job_id, source, title, company, location, duration,
-                         stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at, fingerprint)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                         stipend, url, tags, description, match_score, breakdown_json, scraped_at, posted_at, last_seen_at, fingerprint)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, source) DO UPDATE SET
                         last_seen_at = excluded.last_seen_at,
                         description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                        match_score = excluded.match_score,
+                        breakdown_json = COALESCE(excluded.breakdown_json, jobs.breakdown_json),
                         fingerprint = excluded.fingerprint
                 """, (
                     jid, src, title,
                     job.get("company"), job.get("location"), job.get("duration"),
                     job.get("stipend"), str(job.get("url", "#")), tags_json,
-                    desc, score, scraped_at, posted_at, last_seen_at, fp
+                    desc, score, bd_json, scraped_at, posted_at, last_seen_at, fp
                 ))
                 inserted_count += 1
 

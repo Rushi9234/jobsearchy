@@ -26,6 +26,10 @@ from database.db import init_db, insert_job, mark_notified, get_unnotified_jobs,
 
 class TestPhase1Core(unittest.TestCase):
 
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
     def test_text_cleaning_preserves_tokens(self):
         sample = "Proficient in Node.js, Next.js, CI/CD pipelines, and C++ with B.Tech."
         cleaned = _clean(sample)
@@ -549,6 +553,59 @@ class TestPhase1Core(unittest.TestCase):
         # BSc candidate applying for PhD role -> 0.2 (underqualified)
         score_underqualified = _education_score(profile_bsc, "Requires a PhD or Doctorate in Computer Science")
         self.assertEqual(score_underqualified, 0.2)
+
+    def test_stored_score_breakdown_m4(self):
+        # M4: batch_score attaches breakdown, components sum to match_score, stored in DB, served by explain_score
+        from utils.matcher import batch_score, explain_score
+        from database.db import insert_job, get_job_by_id, get_conn
+
+        profile = {
+            "name": "Backend Python Dev",
+            "skills": ["python", "flask", "docker", "postgresql"],
+            "education": [{"degree": "B.Tech Computer Science"}],
+            "year_of_study": 4,
+            "summary": {"all_skills": ["python", "flask", "docker", "postgresql"]}
+        }
+        jobs = [
+            {
+                "job_id": "test_m4_job_1",
+                "source": "internshala",
+                "title": "Python Flask Developer",
+                "company": "API Systems",
+                "url": "https://example.com/job/m4",
+                "description": "Looking for a Python and Flask backend engineer with PostgreSQL and Docker knowledge. B.Tech graduate preferred." * 5,
+            }
+        ]
+
+        scored = batch_score(profile, jobs)
+        self.assertEqual(len(scored), 1)
+        j = scored[0]
+        self.assertIn("breakdown", j)
+        bd = j["breakdown"]
+
+        # 1. Four components exist and sum up to match_score
+        for key in ["cosine", "skill", "education", "year"]:
+            self.assertIn(key, bd)
+        comp_sum = round(bd["cosine"] + bd["skill"] + bd["education"] + bd["year"], 2)
+        self.assertAlmostEqual(comp_sum, round(j["match_score"], 2), places=1)
+
+        # 2. Matched and missing skills in breakdown
+        self.assertTrue(any(m["skill"] == "python" for m in bd["matched_skills"]))
+
+        # 3. Persist in DB and ensure get_job_by_id loads breakdown
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id = 'test_m4_job_1'")
+        insert_job(j)
+
+        fetched = get_job_by_id("test_m4_job_1")
+        self.assertIsNotNone(fetched)
+        self.assertIn("breakdown", fetched)
+        self.assertEqual(fetched["breakdown"]["total_score"], j["breakdown"]["total_score"])
+
+        # 4. explain_score uses stored breakdown without re-running 2-doc TF-IDF
+        explanation = explain_score(profile, fetched)
+        self.assertEqual(explanation["total_score"], fetched["breakdown"]["total_score"])
+        self.assertEqual(explanation["cosine"], fetched["breakdown"]["cosine"])
 
 
 if __name__ == "__main__":

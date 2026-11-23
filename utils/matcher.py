@@ -224,18 +224,17 @@ def _build_job_text(job: dict) -> str:
     ])))
 
 
-# ── TF-IDF / cosine ──────────────────────────────────────────────────────────
+# ── Fallback Text Similarity (M4) ──────────────────────────────────────────
 
-def _cosine_score(profile_text: str, job_text: str) -> float:
-    if not SKLEARN_AVAILABLE or not profile_text or not job_text:
+def _text_overlap_similarity(text1: str, text2: str) -> float:
+    """Fallback text similarity using word token overlap when TF-IDF is unavailable."""
+    if not text1 or not text2:
         return 0.0
-    try:
-        vectorizer = TfidfVectorizer(ngram_range=(1, 2), max_features=3000, sublinear_tf=True)
-        matrix = vectorizer.fit_transform([profile_text, job_text])
-        return float(cosine_similarity(matrix[0:1], matrix[1:2])[0][0])
-    except Exception as e:
-        logger.debug("TF-IDF error: %s", e)
+    w1 = set(re.findall(r"\b\w{3,}\b", text1.lower()))
+    w2 = set(re.findall(r"\b\w{3,}\b", text2.lower()))
+    if not w1 or not w2:
         return 0.0
+    return float(len(w1 & w2) / max(len(w1 | w2), 1))
 
 
 # ── Curated Skill Vocabulary & Education Rankings (M3) ───────────────────────
@@ -602,26 +601,9 @@ def batch_coverage(profile: dict, jobs: list) -> list:
 # ── Core score functions ────────────────────────────────────────────────────
 
 def compute_score(profile: dict, job: dict) -> float:
-    """Score a single job. For many jobs use batch_score (much faster)."""
-    job_clean = _build_job_text(job)
-    if not job_clean:
-        return 0.0
-    profile_clean = _build_profile_text(profile)
-    all_skills = profile.get("summary", {}).get("all_skills", []) or _get_skills(profile)
-    prominent = _get_prominent_skills(profile)
-
-    cosine_raw    = _cosine_score(profile_clean, job_clean)
-    length_factor = _description_length_factor(job_clean)
-    cosine        = cosine_raw * length_factor
-
-    skill = _skill_overlap_score(all_skills, job_clean, prominent)
-    edu   = _education_score(profile, job_clean)
-    yr    = _year_of_study_score(profile, job_clean)
-
-    raw_pct = (W_COSINE * cosine + W_SKILL * skill
-               + W_EDUCATION * edu + W_YEAR * yr) * 100
-    score = _calibrate_score(raw_pct) if CALIBRATE else raw_pct
-    return round(score, 2)
+    """Score a single job. Uses batch_score."""
+    scored = batch_score(profile, [job])
+    return scored[0].get("match_score", 0.0) if scored else 0.0
 
 
 def batch_score(profile: dict, jobs: list) -> list:
@@ -629,6 +611,7 @@ def batch_score(profile: dict, jobs: list) -> list:
     Score N jobs in one shot. Fits TF-IDF ONCE for all jobs — ~300x faster
     than calling compute_score() N times, and uses ~5x less memory.
     Critical for avoiding OOM on Render free tier.
+    Attaches match_score and full breakdown dict to each job.
     """
     if not jobs:
         return []
@@ -652,22 +635,80 @@ def batch_score(profile: dict, jobs: list) -> list:
             cosines = [float(x) for x in sims]
         except Exception as e:
             logger.warning("batch TF-IDF failed, per-job fallback: %s", e)
-            cosines = [_cosine_score(profile_clean, t) for t in job_texts]
+            cosines = [_text_overlap_similarity(profile_clean, t) for t in job_texts]
+    elif profile_clean:
+        cosines = [_text_overlap_similarity(profile_clean, t) for t in job_texts]
 
     for job, job_clean, cos_raw, lf in zip(jobs, job_texts, cosines, length_factors):
         desc = job.get("description") or ""
         job["confidence"] = "low" if len(desc) < 200 else "high"
         if not job_clean:
             job["match_score"] = 0.0
+            job["breakdown"] = {
+                "total_score": 0.0,
+                "cosine": 0.0,
+                "skill": 0.0,
+                "education": 0.0,
+                "year": 0.0,
+                "cosine_score": 0.0,
+                "skill_score": 0.0,
+                "education_score": 0.0,
+                "year_score": 0.0,
+                "description_factor": round(lf, 2),
+                "confidence": "low",
+                "matched_skills": [],
+                "missing_skills": all_skills[:15],
+                "skill_overlap": f"0/{len(all_skills)}",
+                "word_count": 0,
+            }
+            job["breakdown_json"] = json.dumps(job["breakdown"])
             continue
+
         cos = cos_raw * lf
         skill = _skill_overlap_score(all_skills, job_clean, prominent)
         edu   = _education_score(profile, job_clean)
         yr    = _year_of_study_score(profile, job_clean)
-        raw_pct = (W_COSINE * cos + W_SKILL * skill
-                   + W_EDUCATION * edu + W_YEAR * yr) * 100
+
+        w_cos = round(W_COSINE * cos * 100, 2)
+        w_skill = round(W_SKILL * skill * 100, 2)
+        w_edu = round(W_EDUCATION * edu * 100, 2)
+        w_yr = round(W_YEAR * yr * 100, 2)
+
+        raw_pct = round(w_cos + w_skill + w_edu + w_yr, 2)
         score = _calibrate_score(raw_pct) if CALIBRATE else raw_pct
-        job["match_score"] = round(score, 2)
+        final_score = round(score, 2)
+        job["match_score"] = final_score
+
+        matched = []
+        for s in all_skills:
+            cnt = _count_skill_mentions(s, job_clean)
+            if cnt > 0:
+                matched.append({
+                    "skill": s,
+                    "mentions": cnt,
+                    "prominent": s.lower() in prominent,
+                })
+        missing = [s for s in all_skills if not any(m["skill"] == s for m in matched)]
+
+        breakdown = {
+            "total_score": final_score,
+            "cosine": w_cos,
+            "skill": w_skill,
+            "education": w_edu,
+            "year": w_yr,
+            "cosine_score": w_cos,
+            "skill_score": w_skill,
+            "education_score": w_edu,
+            "year_score": w_yr,
+            "description_factor": round(lf, 2),
+            "confidence": job["confidence"],
+            "matched_skills": matched,
+            "missing_skills": missing[:15],
+            "skill_overlap": f"{len(matched)}/{len(all_skills)}",
+            "word_count": len(job_clean.split()),
+        }
+        job["breakdown"] = breakdown
+        job["breakdown_json"] = json.dumps(breakdown)
 
     return sorted(jobs, key=lambda j: j.get("match_score", 0), reverse=True)
 
@@ -675,10 +716,20 @@ def batch_score(profile: dict, jobs: list) -> list:
 def batch_score_and_coverage(profile: dict, jobs: list) -> list:
     """
     One-shot: compute both match_score AND coverage for every job.
-    Use this in your pipeline.
+    Attaches coverage to breakdown as well.
     """
     scored = batch_score(profile, jobs)
-    return batch_coverage(profile, scored)
+    cov_jobs = batch_coverage(profile, scored)
+    for j in cov_jobs:
+        if "breakdown" in j and isinstance(j["breakdown"], dict):
+            j["breakdown"]["coverage"] = {
+                "coverage_pct": j.get("coverage_pct", 0),
+                "level": j.get("coverage_level", "none"),
+                "matched": j.get("coverage_matched", []),
+                "missing": j.get("coverage_missing", []),
+            }
+            j["breakdown_json"] = json.dumps(j["breakdown"])
+    return cov_jobs
 
 
 # ── Score explainer ─────────────────────────────────────────────────────────
@@ -686,48 +737,45 @@ def batch_score_and_coverage(profile: dict, jobs: list) -> list:
 def explain_score(profile: dict, job: dict) -> dict:
     """
     Breakdown of why a job got its score. Used by /api/explain-score endpoint.
+    Reads stored breakdown directly instead of recomputing via a 2-document TF-IDF.
     """
-    job_clean = _build_job_text(job)
-    profile_clean = _build_profile_text(profile)
-    all_skills = profile.get("summary", {}).get("all_skills", []) or _get_skills(profile)
-    prominent = _get_prominent_skills(profile)
+    bd = None
+    if "breakdown" in job and isinstance(job["breakdown"], dict):
+        bd = dict(job["breakdown"])
+    elif "breakdown_json" in job and job["breakdown_json"]:
+        try:
+            raw_bd = json.loads(job["breakdown_json"]) if isinstance(job["breakdown_json"], str) else job["breakdown_json"]
+            if isinstance(raw_bd, dict) and raw_bd:
+                bd = dict(raw_bd)
+        except Exception:
+            pass
 
-    matched = []
-    for s in all_skills:
-        count = _count_skill_mentions(s, job_clean)
-        if count > 0:
-            matched.append({
-                "skill": s, "mentions": count,
-                "prominent": s.lower() in prominent,
-            })
-    missing = [s for s in all_skills if not any(m["skill"] == s for m in matched)]
+    if bd is None:
+        scored = batch_score(profile, [job])
+        if scored and "breakdown" in scored[0]:
+            bd = dict(scored[0]["breakdown"])
 
-    cosine_raw = _cosine_score(profile_clean, job_clean)
-    length_factor = _description_length_factor(job_clean)
-    cosine = cosine_raw * length_factor
-    skill = _skill_overlap_score(all_skills, job_clean, prominent)
-    edu = _education_score(profile, job_clean)
-    yr = _year_of_study_score(profile, job_clean)
-    raw_pct = (W_COSINE * cosine + W_SKILL * skill + W_EDUCATION * edu + W_YEAR * yr) * 100
-    total = round(_calibrate_score(raw_pct) if CALIBRATE else raw_pct, 2)
+    if bd is None:
+        bd = {
+            "total_score": 0.0,
+            "cosine": 0.0,
+            "skill": 0.0,
+            "education": 0.0,
+            "year": 0.0,
+            "cosine_score": 0.0,
+            "skill_score": 0.0,
+            "education_score": 0.0,
+            "year_score": 0.0,
+            "matched_skills": [],
+            "missing_skills": [],
+            "confidence": "low",
+        }
 
-    # Coverage
-    cov = coverage_score(all_skills, job)
+    if "coverage" not in bd:
+        all_skills = profile.get("summary", {}).get("all_skills", []) or _get_skills(profile)
+        bd["coverage"] = coverage_score(all_skills, job)
 
-    return {
-        "total_score":        total,
-        "cosine_score":       round(cosine * 100, 1),
-        "skill_score":        round(skill * 100, 1),
-        "education_score":    round(edu * 100, 1),
-        "year_score":         round(yr * 100, 1),
-        "description_factor": round(length_factor, 2),
-        "confidence":         "low" if len(job.get("description") or "") < 200 else "high",
-        "matched_skills":     matched,
-        "missing_skills":     missing[:15],
-        "skill_overlap":      f"{len(matched)}/{len(all_skills)}",
-        "word_count":         len(job_clean.split()),
-        "coverage":           cov,
-    }
+    return bd
 
 
 # ── Self-test ───────────────────────────────────────────────────────────────
