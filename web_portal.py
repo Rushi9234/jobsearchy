@@ -488,6 +488,17 @@ def _build_personalized_keywords(profile: dict, max_keywords: int = 6) -> list:
     return out[:max_keywords]
 
 
+def _pipeline_watchdog(this_run_id: str, timeout_sec: float = 600.0):
+    """Watchdog thread that safely times out a specific pipeline run without killing subsequent runs."""
+    time.sleep(timeout_sec)
+    global pipeline_status
+    if pipeline_status.get("run_id") == this_run_id and pipeline_status.get("running"):
+        pipeline_status["running"]  = False
+        pipeline_status["message"]  = "Pipeline timed out after 10 min — partial results saved."
+        pipeline_status["progress"] = 100
+        print(f"[Pipeline] Watchdog triggered for run {this_run_id} — forced completion after {timeout_sec}s")
+
+
 def run_pipeline_thread(days=7):
     """
     The actual background pipeline. Scrapes all sources in parallel,
@@ -497,21 +508,17 @@ def run_pipeline_thread(days=7):
     global pipeline_status
     from concurrent.futures import ThreadPoolExecutor, as_completed
     import time as _time
+    import uuid
 
-    def _watchdog():
-        _time.sleep(600)  # 10 min — Render free tier is slow, govt scraper is slow
-        if pipeline_status.get("running"):
-            pipeline_status["running"]  = False
-            pipeline_status["message"]  = "Pipeline timed out after 10 min — partial results saved."
-            pipeline_status["progress"] = 100
-            print("[Pipeline] Watchdog triggered — forced completion after 10 min")
-    threading.Thread(target=_watchdog, daemon=True).start()
+    run_id = str(uuid.uuid4())
+    threading.Thread(target=_pipeline_watchdog, args=(run_id, 600.0), daemon=True).start()
 
-    pipeline_status = {"running": True, "message": "Loading profile...", "progress": 5}
+    pipeline_status = {"run_id": run_id, "running": True, "message": "Loading profile...", "progress": 5}
     try:
         if not os.path.exists("profile.json"):
-            pipeline_status = {"running": False, "message": "Upload resume first!", "progress": 0}
+            pipeline_status = {"run_id": run_id, "running": False, "message": "Upload resume first!", "progress": 0}
             return
+
 
         with open("profile.json") as f:
             profile = json.load(f)
@@ -595,6 +602,7 @@ def run_pipeline_thread(days=7):
 
         sources_with_hits = len([v for v in scraper_results.values() if v > 0])
         pipeline_status = {
+            "run_id":          run_id,
             "running":         False,
             "message":         f"Done! {new_count} new jobs added from {sources_with_hits}/8 sources.",
             "progress":        100,
@@ -603,8 +611,9 @@ def run_pipeline_thread(days=7):
         }
     except Exception as e:
         import traceback
-        pipeline_status = {"running": False, "message": f"Error: {str(e)}", "progress": 0}
+        pipeline_status = {"run_id": run_id, "running": False, "message": f"Error: {str(e)}", "progress": 0}
         print(traceback.format_exc())
+
 
 
 def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):

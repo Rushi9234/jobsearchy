@@ -83,6 +83,34 @@ class TestPhase2Backend(unittest.TestCase):
                 mock_conn.rollback.assert_called_once()
                 mock_conn.close.assert_called_once()
 
+    def test_pipeline_watchdog_isolated_by_run_id_b5(self):
+        # B5: Watchdog from old Run A must not kill new Run B
+        import web_portal
+        # Start simulated Run A
+        run_a = "run-uuid-a"
+        web_portal.pipeline_status = {"run_id": run_a, "running": True, "message": "Run A"}
+
+        # Run A completes
+        web_portal.pipeline_status = {"run_id": run_a, "running": False, "message": "Run A done"}
+
+        # New Run B starts within 600s
+        run_b = "run-uuid-b"
+        web_portal.pipeline_status = {"run_id": run_b, "running": True, "message": "Run B running"}
+
+        # Run A's watchdog fires
+        web_portal._pipeline_watchdog(this_run_id=run_a, timeout_sec=0)
+
+        # Run B must NOT be killed!
+        self.assertTrue(web_portal.pipeline_status["running"])
+        self.assertEqual(web_portal.pipeline_status["run_id"], run_b)
+        self.assertEqual(web_portal.pipeline_status["message"], "Run B running")
+
+        # Now when Run B's own watchdog fires, it DOES time out Run B
+        web_portal._pipeline_watchdog(this_run_id=run_b, timeout_sec=0)
+        self.assertFalse(web_portal.pipeline_status["running"])
+        self.assertIn("timed out", web_portal.pipeline_status["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
+
