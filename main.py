@@ -174,10 +174,24 @@ def run_pipeline(
             return []
 
     all_raw_jobs = []
-    with ThreadPoolExecutor(max_workers=7) as executor:
+    executor = ThreadPoolExecutor(max_workers=7)
+    try:
         futures = {executor.submit(_run, n, fn, kw, jt): n for n, fn, kw, jt in scraper_configs}
-        for future in as_completed(futures):
-            all_raw_jobs.extend(future.result())
+        try:
+            for future in as_completed(futures, timeout=90):
+                try:
+                    all_raw_jobs.extend(future.result())
+                except Exception as e:
+                    logger.error("Scraper future failed: %s", e)
+        except TimeoutError:
+            for future, name in futures.items():
+                if not future.done():
+                    future.cancel()
+                    logger.warning("Scraper %s timed out after 90s", name)
+                    log_scrape(name.lower(), "timeout", message="Scraper timed out after 90s")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
 
     logger.info("Total raw listings: %d", len(all_raw_jobs))
 

@@ -73,7 +73,55 @@ class TestPhase4Scrapers(unittest.TestCase):
         expected_hash = "devfolio_" + hashlib.sha1("web3 hackathon".encode()).hexdigest()[:12]
         self.assertEqual(out3, expected_hash)
 
+    def test_scraper_pool_timeout_abandons_hung_scraper_b6(self):
+        # B6: A mock scraper sleeping 300s is abandoned at timeout while other scrapers finish successfully
+        from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
+        import time
+
+        def fast_scraper():
+            return [{"title": "Fast Job", "source": "fast"}]
+
+        def hung_scraper():
+            time.sleep(30)
+            return [{"title": "Hung Job", "source": "hung"}]
+
+        t0 = time.time()
+        jobs = []
+        timed_out = []
+        executor = ThreadPoolExecutor(max_workers=2)
+        try:
+            futures = {
+                executor.submit(fast_scraper): "fast",
+                executor.submit(hung_scraper): "hung"
+            }
+            try:
+                for f in as_completed(futures, timeout=0.2):
+                    jobs.extend(f.result())
+            except TimeoutError:
+                for f, name in futures.items():
+                    if not f.done():
+                        f.cancel()
+                        timed_out.append(name)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["title"], "Fast Job")
+        self.assertIn("hung", timed_out)
+
+    def test_pipeline_files_use_as_completed_with_timeout(self):
+        # B6: Verify web_portal.py and main.py pass timeout to as_completed and shutdown with wait=False
+        for filename in ["web_portal.py", "main.py"]:
+            with open(ROOT / filename, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("as_completed(", content)
+            self.assertIn("timeout=90", content)
+            self.assertIn("cancel_futures=True", content)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

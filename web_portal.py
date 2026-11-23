@@ -547,25 +547,36 @@ def run_pipeline_thread(days=7):
         scraper_results = {}
         progress_step = 40 / len(scraper_configs)
 
-        with ThreadPoolExecutor(max_workers=8) as executor:
+        executor = ThreadPoolExecutor(max_workers=8)
+        try:
             future_to_name = {
                 executor.submit(_run_scraper, name, fn, kw, jtype, days): name
                 for name, fn, kw, jtype in scraper_configs
             }
             completed = 0
-            for future in as_completed(future_to_name):
-                name = future_to_name[future]
-                try:
-                    jobs = future.result(timeout=60)
-                    scraper_results[name] = len(jobs)
-                    all_jobs.extend(jobs)
-                    print(f"[Pipeline] {name}: {len(jobs)} jobs")
-                except Exception as e:
-                    scraper_results[name] = 0
-                    print(f"[Pipeline] {name} failed: {e}")
-                completed += 1
-                pipeline_status["message"]  = f"Scraped {name} ({completed}/{len(scraper_configs)})..."
-                pipeline_status["progress"] = int(15 + completed * progress_step)
+            try:
+                for future in as_completed(future_to_name, timeout=90):
+                    name = future_to_name[future]
+                    try:
+                        jobs = future.result()
+                        scraper_results[name] = len(jobs)
+                        all_jobs.extend(jobs)
+                        print(f"[Pipeline] {name}: {len(jobs)} jobs")
+                    except Exception as e:
+                        scraper_results[name] = 0
+                        print(f"[Pipeline] {name} failed: {e}")
+                    completed += 1
+                    pipeline_status["message"]  = f"Scraped {name} ({completed}/{len(scraper_configs)})..."
+                    pipeline_status["progress"] = int(15 + completed * progress_step)
+            except TimeoutError:
+                for future, name in future_to_name.items():
+                    if not future.done():
+                        future.cancel()
+                        scraper_results[name] = 0
+                        print(f"[Pipeline] {name} timed out after 90s")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
 
         summary = " | ".join(f"{k}:{v}" for k, v in scraper_results.items())
         print(f"[Pipeline] Totals — {summary}")
