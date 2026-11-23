@@ -144,6 +144,35 @@ class TestPhase4Scrapers(unittest.TestCase):
         self.assertIsNotNone(row_empty)
         self.assertEqual(row_empty["status"], "empty")
 
+    def test_internal_typeerror_not_masked_or_retried_b12(self):
+        # B12: Scraper with an internal TypeError must NOT trigger fallback retries
+        import main
+        import web_portal
+        from database.db import get_conn
+
+        call_counts = {"main": 0, "web": 0}
+
+        def buggy_main_scraper(keywords=None):
+            call_counts["main"] += 1
+            raise TypeError("internal scraper type bug in main")
+
+        def buggy_web_scraper(keywords=None, days=None):
+            call_counts["web"] += 1
+            raise TypeError("internal scraper type bug in web")
+
+        res_main = main._run_scraper_task("BuggyMain", buggy_main_scraper, ["python"], "job")
+        self.assertEqual(res_main, [])
+        self.assertEqual(call_counts["main"], 1, "Internal TypeError caused retry fallback in main!")
+
+        res_web = web_portal._run_scraper("BuggyWeb", buggy_web_scraper, ["python"], "job")
+        self.assertEqual(res_web, [])
+        self.assertEqual(call_counts["web"], 1, "Internal TypeError caused retry fallback in web_portal!")
+
+        with get_conn() as conn:
+            row = conn.execute("SELECT message FROM scrape_logs WHERE source='buggymain' ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertIsNotNone(row)
+            self.assertIn("internal scraper type bug in main", row["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

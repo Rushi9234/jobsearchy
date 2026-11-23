@@ -635,6 +635,20 @@ def run_pipeline_thread(days=7):
 
 
 
+def _call_scraper_with_signature(fn, keywords=None, days=None):
+    """Invokes scraper by inspecting its parameters beforehand to avoid masking internal TypeError bugs."""
+    import inspect
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs = {}
+    if "keywords" in params or has_kwargs:
+        kwargs["keywords"] = keywords
+    if ("days" in params or has_kwargs) and days is not None:
+        kwargs["days"] = days
+    return fn(**kwargs)
+
+
 def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
     mod = getattr(scraper_fn, "__module__", None)
     is_enabled = getattr(scraper_fn, "ENABLED", True)
@@ -645,13 +659,7 @@ def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
         return []
 
     try:
-        try:
-            jobs = scraper_fn(keywords=keywords, days=days)
-        except TypeError:
-            try:
-                jobs = scraper_fn(keywords=keywords)
-            except TypeError:
-                jobs = scraper_fn(keywords=keywords[:3] if keywords else [])
+        jobs = _call_scraper_with_signature(scraper_fn, keywords=keywords, days=days)
         for j in jobs:
             j.setdefault("job_type", default_job_type)
         status = "success" if len(jobs) > 0 else "empty"
