@@ -17,12 +17,10 @@ DB_PATH = Path(__file__).resolve().parent.parent / "searchy.db"
 logger = logging.getLogger(__name__)
 
 
-@contextmanager
-def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
+def _connect(db_path: Optional[str] = None):
     """
-    Thread-safe connection context manager.
-    If TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are set, connects to Turso Cloud (LibSQL)
-    so data survives container restarts on Render. Otherwise falls back to local searchy.db.
+    Creates and returns a connection. Tries Turso Cloud first if configured,
+    falling back to local SQLite on import or connection errors.
     """
     turso_url = os.getenv("TURSO_DATABASE_URL")
     turso_token = os.getenv("TURSO_AUTH_TOKEN")
@@ -32,15 +30,7 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
             import libsql_experimental as libsql
             conn = libsql.connect(database=turso_url, auth_token=turso_token)
             conn.row_factory = sqlite3.Row
-            try:
-                yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
-            return
+            return conn
         except ImportError:
             logger.debug("[DB] libsql_experimental not installed. Using local SQLite.")
         except Exception as e:
@@ -54,6 +44,17 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
         conn.execute("PRAGMA foreign_keys=ON")
     except Exception:
         pass
+    return conn
+
+
+@contextmanager
+def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
+    """
+    Thread-safe connection context manager.
+    If TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are set, connects to Turso Cloud (LibSQL)
+    so data survives container restarts on Render. Otherwise falls back to local searchy.db.
+    """
+    conn = _connect(db_path)
     try:
         yield conn
         conn.commit()
@@ -62,6 +63,7 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
         raise
     finally:
         conn.close()
+
 
 
 def init_db(db_path: Optional[str] = None) -> None:

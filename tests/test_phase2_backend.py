@@ -69,6 +69,20 @@ class TestPhase2Backend(unittest.TestCase):
                 data = resp.get_json()
                 self.assertTrue(data.get("success"))
 
+    def test_get_conn_caller_exception_propagates_cleanly(self):
+        # B1: Exceptions raised inside the caller block must propagate as-is,
+        # without being swallowed by Turso connection handling or causing RuntimeError.
+        from unittest.mock import MagicMock
+        mock_conn = MagicMock()
+        with patch.dict(os.environ, {"TURSO_DATABASE_URL": "libsql://test.turso.io", "TURSO_AUTH_TOKEN": "secret"}):
+            with patch.dict("sys.modules", {"libsql_experimental": MagicMock(connect=MagicMock(return_value=mock_conn))}):
+                with self.assertRaises(ValueError) as ctx:
+                    with db.get_conn() as conn:
+                        raise ValueError("custom caller error")
+                self.assertEqual(str(ctx.exception), "custom caller error")
+                mock_conn.rollback.assert_called_once()
+                mock_conn.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
