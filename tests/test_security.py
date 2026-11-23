@@ -79,3 +79,42 @@ class TestSecurityS1(unittest.TestCase):
         r4 = self.client.post("/api/send-digest", headers=headers)
         self.assertEqual(r4.status_code, 429)
         self.assertEqual(r4.get_json().get("ok"), False)
+
+
+class TestSecurityS2(unittest.TestCase):
+
+    def setUp(self):
+        self.client = app.test_client()
+        os.environ["ADMIN_TOKEN"] = "test-secret-token-12345"
+
+    def tearDown(self):
+        os.environ.pop("ADMIN_TOKEN", None)
+
+    def test_profile_unauthorized_without_token(self):
+        # Anonymous GET /api/profile must return 401
+        res = self.client.get("/api/profile")
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.get_json().get("ok"), False)
+
+    def test_upload_resume_unauthorized_without_token(self):
+        # Anonymous POST /api/upload-resume must return 401
+        res = self.client.post("/api/upload-resume")
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.get_json().get("ok"), False)
+
+    def test_joby_chat_unauthorized_without_token(self):
+        # Anonymous POST /api/joby-chat must return 401
+        res = self.client.post("/api/joby-chat", json={"message": "hello"})
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.get_json().get("ok"), False)
+
+    def test_profile_authorized_with_token(self):
+        # With valid X-Admin-Token, request reaches profile logic (not 401)
+        res = self.client.get(
+            "/api/profile",
+            headers={"X-Admin-Token": "test-secret-token-12345"}
+        )
+        self.assertIn(res.status_code, [200, 404])
+        if res.status_code == 401:
+            self.fail("Authorized token was rejected with 401")
+

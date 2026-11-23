@@ -906,11 +906,17 @@ select.inp{cursor:pointer;appearance:none;background-image:url("data:image/svg+x
 <script type="text/babel">
 const {useState,useEffect,useRef} = React;
 
+const getAdminHeaders = (extra = {}) => {
+  const token = localStorage.getItem('admin_token') || '';
+  return token ? { ...extra, 'X-Admin-Token': token } : extra;
+};
+
 const api={
-  get:url=>fetch(url).then(r=>r.json()).catch(()=>({})),
-  post:(url,d)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({})),
-  upload:(url,fd)=>fetch(url,{method:'POST',body:fd}).then(r=>r.json()).catch(()=>({})
-)};
+  get:url=>fetch(url,{headers:getAdminHeaders()}).then(r=>r.json()).catch(()=>({})),
+  post:(url,d)=>fetch(url,{method:'POST',headers:getAdminHeaders({'Content-Type':'application/json'}),body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({})),
+  patch:(url,d)=>fetch(url,{method:'PATCH',headers:getAdminHeaders({'Content-Type':'application/json'}),body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({})),
+  upload:(url,fd)=>fetch(url,{method:'POST',headers:getAdminHeaders(),body:fd}).then(r=>r.json()).catch(()=>({}))
+};
 
 function fl(s){if(!s)return[];if(Array.isArray(s))return s;if(typeof s==='object')return Object.values(s).flat();return[]}
 function sc(s){return s>=55?'#16a34a':s>=35?'#d97706':'#dc2626'}
@@ -1929,6 +1935,10 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
   return(
     <div style={{maxWidth:760}} className="fu">
       <div className="ph"><div className="pt">Your Resume</div><div className="ps">Upload your resume once — we extract your skills and find the best matches for you.</div></div>
+      <div style={{background:'var(--surface,#fff)',border:'1px solid var(--border,#e2e8f0)',borderRadius:8,padding:'8px 14px',fontSize:12,color:'var(--muted,#64748b)',marginBottom:16,display:'flex',alignItems:'center',gap:8}}>
+        <span style={{fontSize:14}}>ℹ</span>
+        <span><strong>Single-User Instance:</strong> Uploaded resume and active profile are stored for this deployment. Ensure your Admin Token is configured in Settings.</span>
+      </div>
 
       {/* Upload box + Find My Jobs side by side */}
       <div style={{display:'grid',gridTemplateColumns:profile?'1fr 1fr':'1fr',gap:14,marginBottom:18,alignItems:'stretch'}}>
@@ -3411,6 +3421,7 @@ const ICONS={
   </svg>,
   gap:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M8 2v4M8 10v4M2 8h4M10 8h4"/><circle cx="8" cy="8" r="2"/></svg>,
   deadlines:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/></svg>,
+  settings:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg>,
 };
 
 const DEMO_PROFILE = {
@@ -3463,6 +3474,76 @@ function ThemeSwitcher({theme, onSelectTheme}){
       >
         ☀️ Porcelain
       </button>
+    </div>
+  );
+}
+
+function SettingsTab({showToast}){
+  const [token, setToken] = useState(() => {
+    try { return localStorage.getItem('admin_token') || ''; } catch(e) { return ''; }
+  });
+  const [saved, setSaved] = useState(false);
+
+  const handleSave = () => {
+    const cleanToken = token.trim();
+    if(cleanToken){
+      localStorage.setItem('admin_token', cleanToken);
+      showToast('Admin Token saved in browser localStorage', 'success');
+    } else {
+      localStorage.removeItem('admin_token');
+      showToast('Admin Token cleared from browser', 'info');
+    }
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  };
+
+  return (
+    <div style={{maxWidth:680,margin:'0 auto',padding:'24px 16px',display:'flex',flexDirection:'column',gap:20}} className="fu">
+      <div style={{background:'var(--surface,#fff)',border:'1px solid var(--border,#e2e8f0)',borderRadius:12,padding:'24px',boxShadow:'0 1px 3px rgba(0,0,0,0.05)'}}>
+        <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:12}}>
+          <div style={{background:'var(--i100,#eff6ff)',color:'var(--i600,#2563eb)',borderRadius:8,padding:8,display:'flex',alignItems:'center',justifyContent:'center'}}>
+            {ICONS.settings}
+          </div>
+          <div>
+            <h2 style={{fontSize:18,fontWeight:700,margin:0,color:'var(--text,#0f172a)'}}>Instance Settings & Security</h2>
+            <div style={{fontSize:12,color:'var(--muted,#64748b)'}}>Configure administration secrets and system security controls</div>
+          </div>
+        </div>
+
+        <div style={{background:'var(--w100,#fef3c7)',border:'1px solid var(--w300,#fde68a)',color:'var(--w800,#92400e)',borderRadius:8,padding:'12px 16px',fontSize:13,lineHeight:1.5,marginBottom:20}}>
+          <strong>Single-User Instance:</strong> JobSearchy is currently configured for a single administrator/user. Profiles and resumes uploaded here are tied to this instance.
+        </div>
+
+        <div style={{display:'flex',flexDirection:'column',gap:8}}>
+          <label style={{fontSize:13,fontWeight:600,color:'var(--text,#0f172a)'}}>
+            Admin Secret Token (ADMIN_TOKEN)
+          </label>
+          <div style={{fontSize:12,color:'var(--muted,#64748b)',marginBottom:4}}>
+            Matches the <code>ADMIN_TOKEN</code> environment variable configured in production. Required to access candidate profile, upload resumes, chat with Joby Copilot, and trigger email digests.
+          </div>
+          <div style={{display:'flex',gap:10}}>
+            <input
+              type="password"
+              placeholder="Paste your ADMIN_TOKEN here..."
+              value={token}
+              onChange={e => setToken(e.target.value)}
+              style={{flex:1,padding:'10px 14px',borderRadius:8,border:'1px solid var(--border,#cbd5e1)',fontSize:13,fontFamily:'monospace',background:'var(--bg,#f8fafc)',color:'var(--text,#0f172a)'}}
+            />
+            <button
+              onClick={handleSave}
+              className="btn btn-p"
+              style={{padding:'10px 20px',fontSize:13,fontWeight:600}}
+            >
+              {saved ? '✓ Saved' : 'Save Token'}
+            </button>
+          </div>
+          {token && (
+            <div style={{fontSize:12,color:'#16a34a',display:'flex',alignItems:'center',gap:6,marginTop:6}}>
+              <span>●</span> Active Token Saved: Requests to protected routes will automatically include <code>X-Admin-Token</code>.
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -3522,6 +3603,7 @@ function App(){
     {id:'career',label:'Career GPS',icon:ICONS.career},
     {id:'deadlines',label:'Hackathons',icon:ICONS.deadlines},
     {id:'gapanalysis',label:'Skill Gaps',icon:ICONS.gap},
+    {id:'settings',label:'Settings',icon:ICONS.settings},
   ];
 
   const showPanel=['all','top','saved','tracker','deadlines','gapanalysis'].includes(tab);
@@ -3648,6 +3730,7 @@ function App(){
             {tab==='career'&&<CareerGPSTab profile={profile}/>}
             {tab==='deadlines'&&<DeadlinePage/>}
             {tab==='gapanalysis'&&<GapAnalysisPage profile={profile}/>}
+            {tab==='settings'&&<SettingsTab showToast={showToast}/>}
           </div>
         </div>
         {showPanel&&<PipelinePanel showToast={showToast}

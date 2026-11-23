@@ -6,6 +6,8 @@ and Edge Case handling.
 
 import pytest
 import io
+import os
+from unittest.mock import patch
 from utils.resume_validator import (
     validate_resume_document,
     sanitize_candidate_name,
@@ -132,11 +134,17 @@ class TestPhase8ValidatorAndEdgeCases:
         client = web_portal.app.test_client()
         # Uploading non-resume text
         invalid_file = (io.BytesIO(b"Risk Entirely.\nbelow uses free tiers only\nnot a resume"), "notes.pdf")
-        r = client.post("/api/upload-resume", data={"resume": invalid_file}, content_type="multipart/form-data")
-        assert r.status_code == 400
-        data = r.get_json()
-        assert "error" in data
-        assert data.get("code") == "INVALID_RESUME"
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "test-token"}):
+            r = client.post(
+                "/api/upload-resume",
+                data={"resume": invalid_file},
+                content_type="multipart/form-data",
+                headers={"X-Admin-Token": "test-token"}
+            )
+            assert r.status_code == 400
+            data = r.get_json()
+            assert "error" in data
+            assert data.get("code") == "INVALID_RESUME"
 
     def test_mechanical_student_with_aws_and_data_analytics_cross_disciplinary(self):
         mech_cross_text = """

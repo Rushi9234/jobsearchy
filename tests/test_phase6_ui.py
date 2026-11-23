@@ -11,6 +11,7 @@ Verifies:
 import os
 import unittest
 import json
+from unittest.mock import patch
 from web_portal import app
 
 
@@ -160,13 +161,15 @@ class TestPhase6LiveEndpoints(unittest.TestCase):
 
     def test_joby_chat_endpoint(self):
         """Verifies /api/joby-chat assists candidates contextually."""
-        res = self.client.post('/api/joby-chat',
-                               data=json.dumps({"message": "How do I raise my match score for ML roles?", "profile": {"name": "Rushikesh"}}),
-                               content_type='application/json')
-        self.assertEqual(res.status_code, 200)
-        data = json.loads(res.data)
-        self.assertIn('reply', data)
-        self.assertGreater(len(data['reply']), 10)
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "test-token"}):
+            res = self.client.post('/api/joby-chat',
+                                   data=json.dumps({"message": "How do I raise my match score for ML roles?", "profile": {"name": "Rushikesh"}}),
+                                   content_type='application/json',
+                                   headers={"X-Admin-Token": "test-token"})
+            self.assertEqual(res.status_code, 200)
+            data = json.loads(res.data)
+            self.assertIn('reply', data)
+            self.assertGreater(len(data['reply']), 10)
 
 
 if __name__ == '__main__':

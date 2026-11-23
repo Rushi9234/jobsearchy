@@ -92,6 +92,32 @@ _digest_call_timestamps = []
 _digest_lock = threading.Lock()
 
 
+def require_admin():
+    """
+    S2/S3 Helper: Authenticates admin via X-Admin-Token header.
+    Returns 401 response on failure, or None on success.
+    """
+    admin_token = os.environ.get("ADMIN_TOKEN", "")
+    req_token = request.headers.get("X-Admin-Token", "")
+    if not admin_token or not req_token or not hmac.compare_digest(req_token, admin_token):
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    return None
+
+
+@app.before_request
+def guard_protected_routes():
+    """
+    S2 Security Guard: Gate profile, resume upload, and Joby chat endpoints
+    behind X-Admin-Token to prevent public data exposure or unauthorized overwrites.
+    """
+    path = request.path
+    if path == "/api/profile" or path.startswith("/api/profile/") or path == "/api/upload-resume" or path == "/api/joby-chat":
+        err = require_admin()
+        if err:
+            return err
+
+
+
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
@@ -1001,10 +1027,9 @@ def get_statistics():
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
     # S1 Security Guard: Require X-Admin-Token
-    admin_token = os.environ.get("ADMIN_TOKEN", "")
-    req_token = request.headers.get("X-Admin-Token", "")
-    if not admin_token or not hmac.compare_digest(req_token, admin_token):
-        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    err = require_admin()
+    if err:
+        return err
 
     # S1 Rate Limit: Maximum 3 calls per hour
     now = time.time()
