@@ -13,6 +13,7 @@ v2 improvements (Apr 17, 2026):
   • COVERAGE SCORE (new) — what % of a job's required skills user already has
 """
 
+import os
 import re
 import json
 import math
@@ -237,20 +238,58 @@ def _cosine_score(profile_text: str, job_text: str) -> float:
         return 0.0
 
 
-# ── Skill matching (fuzzy + frequency) ───────────────────────────────────────
+# ── Curated Skill Vocabulary & Education Rankings (M3) ───────────────────────
+
+GENERIC_WORDS = {"research", "analysis", "analytics", "data", "modeling"}
+
+EDUCATION_RANK = {
+    "phd": 5, "doctorate": 5,
+    "mtech": 4, "m.tech": 4, "me": 4, "m.e": 4, "ms": 4, "m.s": 4,
+    "msc": 4, "m.sc": 4, "mba": 4, "mca": 4, "postgraduate": 4, "master": 4,
+    "btech": 3, "b.tech": 3, "be": 3, "b.e": 3, "bachelor": 3, "graduate": 3,
+    "engineering": 3, "undergraduate": 3,
+    "bsc": 2, "b.sc": 2, "bca": 2, "bba": 2, "bcom": 2, "b.com": 2, "ba": 2,
+    "diploma": 1, "polytechnic": 1,
+}
+
+_SKILLS_CACHE = None
+
+
+def _get_skills_vocabulary() -> set:
+    global _SKILLS_CACHE
+    if _SKILLS_CACHE is not None:
+        return _SKILLS_CACHE
+    skills_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "skills.json")
+    vocab = set()
+    if os.path.exists(skills_path):
+        try:
+            with open(skills_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                for canon, aliases in data.items():
+                    if canon not in GENERIC_WORDS:
+                        vocab.add(canon.lower())
+                    for a in aliases:
+                        if a not in GENERIC_WORDS:
+                            vocab.add(a.lower())
+        except Exception as e:
+            logger.warning("Could not read skills.json: %s", e)
+    _SKILLS_CACHE = vocab
+    return _SKILLS_CACHE
+
 
 def _count_skill_mentions(skill: str, text: str) -> int:
     """
     Count how many times a skill appears in the job text.
+    Generic words (research, analysis, analytics, data) never count as skill matches.
     Uses exact regex for short skills, fuzzy for longer technical terms.
     """
     skill_lower = skill.lower().strip()
-    if not skill_lower:
+    if not skill_lower or skill_lower in GENERIC_WORDS:
         return 0
 
-    # Exact regex first
+    # Exact regex first (case-insensitive)
     exact_pattern = r"\b" + re.escape(skill_lower) + r"\b"
-    exact_matches = len(re.findall(exact_pattern, text))
+    exact_matches = len(re.findall(exact_pattern, text, re.IGNORECASE))
     if exact_matches > 0:
         return exact_matches
 
@@ -263,7 +302,7 @@ def _count_skill_mentions(skill: str, text: str) -> int:
     tokens = set(re.findall(r"\b[a-z][a-z0-9\+\-#\.]{1,30}\b", text))
     hits = 0
     for tok in tokens:
-        if len(tok) < 3:
+        if len(tok) < 3 or tok in GENERIC_WORDS:
             continue
         if abs(len(tok) - len(skill_lower)) > max(3, len(skill_lower) // 2):
             continue
@@ -275,34 +314,34 @@ def _count_skill_mentions(skill: str, text: str) -> int:
 def _skill_overlap_score(profile_skills: list, job_text: str,
                          prominent_skills: set = None) -> float:
     """
-    Skill overlap with fuzzy matching, frequency weighting, and prominence boost.
+    Skill overlap with curated vocabulary, frequency weighting, and prominence boost.
+    Filters out generic words.
     """
-    if not profile_skills:
+    clean_profile_skills = [s for s in profile_skills if s and s.lower() not in GENERIC_WORDS]
+    if not clean_profile_skills:
         return 0.0
     prominent_skills = prominent_skills or set()
 
-    job_skill_tokens = re.findall(
-        r"\b(?:python|java|react|node|flask|django|sql|ml|ai|git|docker|"
-        r"kubernetes|aws|gcp|azure|tensorflow|pytorch|nlp|api|rest|"
-        r"javascript|typescript|css|html|mongodb|postgresql|redis|"
-        r"scikit|pandas|numpy|opencv|keras|linux|bash|c\+\+|golang|rust|"
-        r"spark|hadoop|tableau|power\s?bi|figma|selenium|scrapy|"
-        r"xgboost|lightgbm|statsmodels|scipy|shap|econometrics|"
-        r"regression|forecasting|analytics|visualization|excel|matlab|"
-        r"statistics|quantitative|research|analysis|modeling|transformers|"
-        r"gradio|streamlit|fastapi|jupyter|colab|smote|seaborn|matplotlib|plotly)\b",
-        job_text,
-    )
-    num_job_skills = max(len(set(job_skill_tokens)), 3)
+    # Extract recognized tech skill tokens from job_text
+    vocab = _get_skills_vocabulary()
+    job_text_lower = job_text.lower()
+    found_job_skills = set()
+    for s in vocab:
+        if len(s) <= 3:
+            if re.search(r"\b" + re.escape(s) + r"\b", job_text_lower):
+                found_job_skills.add(s)
+        elif s in job_text_lower:
+            found_job_skills.add(s)
+
+    num_job_skills = max(len(found_job_skills), 3)
 
     total_weight = 0.0
     matched_count = 0
-    for skill in profile_skills:
+    for skill in clean_profile_skills:
         mentions = _count_skill_mentions(skill, job_text)
         if mentions <= 0:
             continue
         matched_count += 1
-        # Diminishing returns on mentions: 1→1.0, 2→1.3, 3→1.5, capped 1.7
         mention_weight = min(1.0 + 0.3 * math.log2(max(mentions, 1) + 1), 1.7)
         prominence_mult = 1.2 if skill.lower() in prominent_skills else 1.0
         total_weight += mention_weight * prominence_mult
@@ -310,37 +349,55 @@ def _skill_overlap_score(profile_skills: list, job_text: str,
     if matched_count == 0:
         return 0.0
 
-    # Scale-aware denominator: match proportional to the larger skill set
-    effective_size = max(len(profile_skills), num_job_skills, 8)
+    effective_size = max(len(clean_profile_skills), num_job_skills, 8)
     denominator = math.sqrt(effective_size)
     score = min(total_weight / denominator, 1.0)
 
-    # Floor boost scales with how many skills matched
     if matched_count >= 5:
         return max(score, 0.40)
     elif matched_count >= 3:
         return max(score, 0.25)
     elif matched_count >= 2:
         return max(score, 0.15)
-    return score  # single match — no floor
+    return score
 
-
-# ── Education + Year scoring ────────────────────────────────────────────────
 
 def _education_score(profile: dict, job_text: str) -> float:
+    """
+    Configurable education scoring supporting B.Tech, M.Tech, MBA, MCA, BSc, Diploma.
+    """
     edu = profile.get("education", [])
     if isinstance(edu, dict):
         edu = [edu]
     if not edu:
         return 0.5
-    candidate_degrees = {(e.get("degree") or "").lower() for e in edu if isinstance(e, dict)}
-    if any(deg in ["b.tech", "btech", "be", "b.e", "bsc"] for deg in candidate_degrees):
-        if any(kw in job_text for kw in ["btech", "b.tech", "b.e", "engineering", "undergraduate"]):
-            return 1.0
-        if any(kw in job_text for kw in ["mtech", "phd", "master", "postgrad"]):
-            return 0.2
+
+    candidate_rank = 0
+    for e in edu:
+        if isinstance(e, dict):
+            deg = (e.get("degree") or "").lower()
+            for k, rank in EDUCATION_RANK.items():
+                if re.search(r"\b" + re.escape(k) + r"\b", deg):
+                    candidate_rank = max(candidate_rank, rank)
+
+    if candidate_rank == 0:
+        candidate_rank = 3  # default bachelor level
+
+    required_rank = 0
+    job_lower = job_text.lower()
+    for k, rank in EDUCATION_RANK.items():
+        if re.search(r"\b" + re.escape(k) + r"\b", job_lower):
+            required_rank = max(required_rank, rank)
+
+    if required_rank == 0:
         return 0.7
-    return 0.5
+
+    if candidate_rank >= required_rank:
+        return 1.0
+    elif candidate_rank == required_rank - 1:
+        return 0.5
+    else:
+        return 0.2
 
 
 def _year_of_study_score(profile: dict, job_text: str) -> float:

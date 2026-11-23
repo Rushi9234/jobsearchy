@@ -522,6 +522,34 @@ class TestPhase1Core(unittest.TestCase):
         self.assertGreaterEqual(metrics["precision_5"], 0.5, f"P@5 too low: {metrics['precision_5']}")
         self.assertGreaterEqual(metrics["mrr"], 0.5, f"MRR too low: {metrics['mrr']}")
 
+    def test_curated_skills_vocabulary_and_education_rank_m3(self):
+        # M3: Generic words do not match skills; EDUCATION_RANK supports non-B.Tech degrees
+        from utils.matcher import _count_skill_mentions, _education_score, _skill_overlap_score
+
+        # 1. Generic words never match as skills on their own
+        self.assertEqual(_count_skill_mentions("research", "Seeking a Research Analyst for market analysis"), 0)
+        self.assertEqual(_count_skill_mentions("analysis", "Seeking a Research Analyst for market analysis"), 0)
+        self.assertEqual(_count_skill_mentions("data", "Looking for data entry"), 0)
+
+        # Real tech skills match
+        self.assertGreaterEqual(_count_skill_mentions("python", "Senior Python Backend Engineer"), 1)
+
+        # Profile with ONLY generic words gets 0 skill overlap score
+        score_generic = _skill_overlap_score(["research", "analysis", "analytics"], "Senior Research Analyst in Market Analytics")
+        self.assertEqual(score_generic, 0.0, "'Research Analyst' alone must not match as a technical skill")
+
+        # 2. EDUCATION_RANK multi-degree testing
+        profile_mba = {"education": [{"degree": "MBA in Finance"}]}
+        profile_bsc = {"education": [{"degree": "BSc Computer Science"}]}
+
+        # MBA candidate for MBA role -> 1.0
+        score_mba = _education_score(profile_mba, "Requirements: MBA or Master's degree")
+        self.assertEqual(score_mba, 1.0)
+
+        # BSc candidate applying for PhD role -> 0.2 (underqualified)
+        score_underqualified = _education_score(profile_bsc, "Requires a PhD or Doctorate in Computer Science")
+        self.assertEqual(score_underqualified, 0.2)
+
 
 if __name__ == "__main__":
     unittest.main()
