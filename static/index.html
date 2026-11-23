@@ -20,6 +20,7 @@
 </script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
+*:focus-visible{outline:2px solid var(--i500) !important;outline-offset:2px !important}
 
 /* ─── THEME 1: CLASSIC (DEFAULT LIGHT) ───────────────────────── */
 :root, [data-theme="classic"]{
@@ -906,8 +907,29 @@ select.inp{cursor:pointer;appearance:none;background-image:url("data:image/svg+x
 <script type="text/babel">
 const {useState,useEffect,useRef} = React;
 
+function safeGetStorage(key, fallback = '') {
+  try {
+    const val = localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch(e) {
+    return fallback;
+  }
+}
+
+function safeSetStorage(key, val) {
+  try {
+    localStorage.setItem(key, val);
+  } catch(e) {}
+}
+
+function safeRemoveStorage(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch(e) {}
+}
+
 const getAdminHeaders = (extra = {}) => {
-  const token = localStorage.getItem('admin_token') || '';
+  const token = safeGetStorage('admin_token', '');
   return token ? { ...extra, 'X-Admin-Token': token } : extra;
 };
 
@@ -1599,6 +1621,14 @@ function AIPitchModal({job, onClose, showToast}){
     fetchPitch();
   },[job]);
 
+  useEffect(()=>{
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   function copyText(text, type){
     navigator.clipboard.writeText(text);
     setCopiedType(type);
@@ -1619,7 +1649,7 @@ function AIPitchModal({job, onClose, showToast}){
               Tailored for <strong style={{color:'var(--g800)'}}>{job.title}</strong> at <strong style={{color:'var(--i600)'}}>{job.company}</strong>
             </div>
           </div>
-          <button onClick={onClose} style={{background:'var(--g100)',border:'none',borderRadius:'50%',width:30,height:30,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>
+          <button onClick={onClose} aria-label="Close application pitch modal" style={{background:'var(--g100)',border:'none',borderRadius:'50%',width:30,height:30,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
           </button>
         </div>
@@ -1724,6 +1754,14 @@ function FitBreakdownModal({job, onClose}){
     fetchBreakdown();
   },[job]);
 
+  useEffect(()=>{
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   const score = data ? Math.round(data.score) : Math.round(job.score || job.match_score || 0);
   const scoreColor = score>=65?'#15803d':score>=45?'#1d4ed8':score>=30?'#b45309':'#b91c1c';
   const scoreBg = score>=65?'#f0fdf4':score>=45?'#eff6ff':score>=30?'#fffbeb':'#fef2f2';
@@ -1741,7 +1779,7 @@ function FitBreakdownModal({job, onClose}){
               Position: <strong style={{color:'var(--g800)'}}>{job.title}</strong> · <strong style={{color:'var(--i600)'}}>{job.company}</strong>
             </div>
           </div>
-          <button onClick={onClose} style={{background:'var(--g100)',border:'none',borderRadius:'50%',width:30,height:30,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>
+          <button onClick={onClose} aria-label="Close match factor modal" style={{background:'var(--g100)',border:'none',borderRadius:'50%',width:30,height:30,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
           </button>
         </div>
@@ -2040,14 +2078,13 @@ function JobCard({job,onSave,idx,onOpenPitch,onOpenFit,showToast}){
               </button>
             )}
             {job.url&&(
-              <a href={safeUrl(job.url)} target="_blank" rel="noreferrer">
-                <button style={{
-                  background:'var(--i600)',color:'#fff',border:'none',borderRadius:8,
-                  padding:'8px 18px',fontSize:13,fontWeight:700,cursor:'pointer',
-                  fontFamily:'Bricolage Grotesque',letterSpacing:'-.2px',
-                  boxShadow:'0 2px 8px rgba(67,56,202,.25)',transition:'all .2s'
-                }}>Apply<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginLeft:4}}><path d="M5 12h14M12 5l7 7-7 7"/></svg></button>
-              </a>
+              <a href={safeUrl(job.url)} target="_blank" rel="noreferrer" style={{
+                background:'var(--i600)',color:'#fff',border:'none',borderRadius:8,
+                padding:'8px 18px',fontSize:13,fontWeight:700,cursor:'pointer',
+                fontFamily:'Bricolage Grotesque',letterSpacing:'-.2px',
+                boxShadow:'0 2px 8px rgba(67,56,202,.25)',transition:'all .2s',
+                textDecoration:'none',display:'inline-flex',alignItems:'center'
+              }}>Apply<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginLeft:4}}><path d="M5 12h14M12 5l7 7-7 7"/></svg></a>
             )}
             <button onClick={handleSave} disabled={saving}
               style={{
@@ -2366,7 +2403,7 @@ function JobsTab({showToast,mode,pipeline}){
   const pipe = pipeline || usePipeline();
   const pipelineActive = pipe.isRunning;
   const pipelineMsg = pipe.statusMessage;
-  const [days,setDays]=useState(()=>Number(localStorage.getItem('jobsearchy_search_days')||7));
+  const [days,setDays]=useState(()=>Number(safeGetStorage('jobsearchy_search_days', 7)));
   const [pitchJob,setPitchJob]=useState(null);
   const [fitJob,setFitJob]=useState(null);
 
@@ -2456,10 +2493,8 @@ function JobsTab({showToast,mode,pipeline}){
         </div>
         <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
           {mode==='saved'&&(
-            <a href="/api/export-jobs-csv?type=saved" download style={{textDecoration:'none'}}>
-              <button className="btn btn-s" style={{fontSize:12,padding:'8px 14px',display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
-                📥 Export CSV
-              </button>
+            <a href="/api/export-jobs-csv?type=saved" download className="btn btn-s" style={{fontSize:12,padding:'8px 14px',display:'inline-flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap',textDecoration:'none'}}>
+              📥 Export CSV
             </a>
           )}
           <button onClick={()=>setShowEmailBar(s=>!s)}
@@ -2500,7 +2535,7 @@ function JobsTab({showToast,mode,pipeline}){
               </button>
             </>
           )}
-          <button onClick={()=>setShowEmailBar(false)} style={{background:'transparent',border:'none',color:'#93c5fd',cursor:'pointer',fontSize:16,padding:4}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          <button onClick={()=>setShowEmailBar(false)} aria-label="Close email alert bar" style={{background:'transparent',border:'none',color:'#93c5fd',cursor:'pointer',fontSize:16,padding:4}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
       )}
       {/* Category tabs */}
@@ -2560,7 +2595,7 @@ function JobsTab({showToast,mode,pipeline}){
             <button key={d}
               onClick={()=>{
                 setDays(d);
-                localStorage.setItem('jobsearchy_search_days',d);
+                safeSetStorage('jobsearchy_search_days',d);
                 window.dispatchEvent(new CustomEvent('days-changed',{detail:d}));
               }}
               style={{
@@ -3149,10 +3184,8 @@ function AppTrackerTab({showToast}){
           <div className="ps">Track every job you apply to · {entries.length} total</div>
         </div>
         <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
-          <a href="/api/export-jobs-csv?type=tracker" download style={{textDecoration:'none'}}>
-            <button className="btn btn-s" style={{fontSize:12,padding:'7px 14px',display:'inline-flex',alignItems:'center',gap:6}}>
-              📥 Export CSV
-            </button>
+          <a href="/api/export-jobs-csv?type=tracker" download className="btn btn-s" style={{fontSize:12,padding:'7px 14px',display:'inline-flex',alignItems:'center',gap:6,textDecoration:'none'}}>
+            📥 Export CSV
           </a>
           <div style={{display:'inline-flex',background:'var(--g100)',borderRadius:8,padding:2}}>
             <button
@@ -3234,7 +3267,7 @@ function AppTrackerTab({showToast}){
                       <div key={e.id} style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:11,padding:'12px 13px',boxShadow:'0 1px 3px rgba(0,0,0,.04)'}}>
                         <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:8,marginBottom:4}}>
                           <span style={{fontFamily:'Bricolage Grotesque',fontSize:13.5,fontWeight:800,color:'var(--g900)',lineHeight:1.2}}>{e.company}</span>
-                          <button onClick={()=>remove(e.id)} style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:13,padding:0}} title="Delete">✕</button>
+                          <button onClick={()=>remove(e.id)} aria-label="Delete application" style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:13,padding:0}} title="Delete">✕</button>
                         </div>
                         <div style={{fontSize:11.5,fontWeight:600,color:'var(--i600)',marginBottom:5}}>{e.role}</div>
                         {e.note&&<div style={{fontSize:10.5,color:'var(--g500)',fontStyle:'italic',marginBottom:6,background:'var(--g50)',padding:'4px 6px',borderRadius:5}}>"{e.note}"</div>}
@@ -3285,7 +3318,7 @@ function AppTrackerTab({showToast}){
                 </div>
                 <div style={{display:'flex',alignItems:'center',gap:8,flexShrink:0}}>
                   <select value={e.stage} onChange={ev=>updateStage(e.id,ev.target.value)} style={{fontSize:11,fontWeight:700,padding:'4px 10px',borderRadius:8,border:'1.5px solid '+st.border,background:st.bg,color:st.color,cursor:'pointer',fontFamily:'Inter',outline:'none'}}>{APP_STAGES.map(s=><option key={s}>{s}</option>)}</select>
-                  <button onClick={()=>remove(e.id)} style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:16,padding:'2px 4px'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+                  <button onClick={()=>remove(e.id)} aria-label="Delete application" style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:16,padding:'2px 4px'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
                 </div>
               </div>
             </div>
@@ -3359,6 +3392,15 @@ function SkillFlashCards({skills,visible,onDismiss}){
     setDismissed(false);setMinimized(false);setCurrent(0);setFlipped(false);setSearch('');setActiveCat('All');
   },[visible]);
 
+  React.useEffect(()=>{
+    if(!visible||dismissed)return;
+    const handleKeyDown = (e) => {
+      if(e.key === 'Escape') onDismiss();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [visible, dismissed, onDismiss]);
+
   const cats=['All',...[...new Set(ALL_CARDS.map(c=>c.cat))]];
   const filtered=ALL_CARDS.filter(c=>{
     const matchCat=activeCat==='All'||c.cat===activeCat;
@@ -3374,7 +3416,7 @@ function SkillFlashCards({skills,visible,onDismiss}){
 
   if(minimized)return(
     <div style={{position:'fixed',bottom:20,right:20,zIndex:500,animation:'fadeUp .3s ease'}}>
-      <button onClick={()=>setMinimized(false)} style={{
+      <button onClick={()=>setMinimized(false)} aria-label="Show skill flashcards" style={{
         background:'linear-gradient(135deg,#1e1b4b,#4338ca)',
         border:'none',borderRadius:14,padding:'10px 18px',
         display:'flex',alignItems:'center',gap:8,cursor:'pointer',
@@ -3399,8 +3441,8 @@ function SkillFlashCards({skills,visible,onDismiss}){
               <div style={{fontSize:11,color:'rgba(255,255,255,.5)',marginTop:3}}>{sorted.length} cards · tap a card to flip it</div>
             </div>
             <div style={{display:'flex',gap:6,marginTop:2}}>
-              <button onClick={()=>setMinimized(true)} style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,padding:'6px 10px',fontSize:11,color:'rgba(255,255,255,.8)',cursor:'pointer',fontWeight:600}}>— hide</button>
-              <button onClick={onDismiss} style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,width:30,height:30,fontSize:13,color:'rgba(255,255,255,.8)',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'}}>
+              <button onClick={()=>setMinimized(true)} aria-label="Minimize flashcards" style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,padding:'6px 10px',fontSize:11,color:'rgba(255,255,255,.8)',cursor:'pointer',fontWeight:600}}>— hide</button>
+              <button onClick={onDismiss} aria-label="Close flashcards" style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,width:30,height:30,fontSize:13,color:'rgba(255,255,255,.8)',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'}}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
               </button>
             </div>
@@ -3520,12 +3562,12 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
   const funRef=useRef();
   const [email,setEmail]=useState(profile?.email||'');
   const [sending,setSending]=useState(false);
-  const [days,setDays]=useState(()=>Number(localStorage.getItem('jobsearchy_search_days')||7));
+  const [days,setDays]=useState(()=>Number(safeGetStorage('jobsearchy_search_days', 7)));
 
   function changeDays(val){
     const v=Number(val);
     setDays(v);
-    localStorage.setItem('jobsearchy_search_days',v);
+    safeSetStorage('jobsearchy_search_days',v);
     window.dispatchEvent(new CustomEvent('days-changed',{detail:v}));
   }
 
@@ -3798,18 +3840,16 @@ function ThemeSwitcher({theme, onSelectTheme}){
 }
 
 function SettingsTab({showToast}){
-  const [token, setToken] = useState(() => {
-    try { return localStorage.getItem('admin_token') || ''; } catch(e) { return ''; }
-  });
+  const [token, setToken] = useState(() => safeGetStorage('admin_token', ''));
   const [saved, setSaved] = useState(false);
 
   const handleSave = () => {
     const cleanToken = token.trim();
     if(cleanToken){
-      localStorage.setItem('admin_token', cleanToken);
+      safeSetStorage('admin_token', cleanToken);
       showToast('Admin Token saved in browser localStorage', 'success');
     } else {
-      localStorage.removeItem('admin_token');
+      safeRemoveStorage('admin_token');
       showToast('Admin Token cleared from browser', 'info');
     }
     setSaved(true);
@@ -3887,20 +3927,12 @@ function App(){
     }
   });
 
-  const [theme,setThemeState]=useState(()=>{
-    try{
-      return localStorage.getItem('jobsearchy_theme')||'obsidian-dark';
-    }catch(e){
-      return 'obsidian-dark';
-    }
-  });
+  const [theme,setThemeState]=useState(()=>safeGetStorage('jobsearchy_theme', 'obsidian-dark'));
 
   const changeTheme=(newTheme)=>{
     setThemeState(newTheme);
-    try{
-      localStorage.setItem('jobsearchy_theme',newTheme);
-    }catch(e){}
-    document.documentElement.setAttribute('data-theme',newTheme);
+    safeSetStorage('jobsearchy_theme', newTheme);
+    document.documentElement.setAttribute('data-theme', newTheme);
   };
 
   useEffect(()=>{
@@ -3915,6 +3947,17 @@ function App(){
     window.addEventListener('open-flashcards',hf);
     return()=>window.removeEventListener('open-flashcards',hf);
   },[]);
+
+  useEffect(()=>{
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (showEmailPopup) { setShowEmailPopup(false); setTab('top'); }
+        if (showFlashCards) setShowFlashCards(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showEmailPopup, showFlashCards]);
 
   const navItems=[
     {id:'resume',label:'Resume',icon:ICONS.resume},
@@ -4079,7 +4122,7 @@ function App(){
       {showEmailPopup&&(
         <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,0.65)',backdropFilter:'blur(4px)',zIndex:200,display:'flex',alignItems:'center',justifyContent:'center',animation:'fadeIn .2s ease'}}>
           <div style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:20,padding:'32px',width:420,boxShadow:'var(--sh-xl)',position:'relative',animation:'fadeUp .3s cubic-bezier(.16,1,.3,1)'}}>
-            <button onClick={()=>{setShowEmailPopup(false);setTab('top');}} style={{position:'absolute',top:14,right:14,background:'var(--g100)',border:'none',borderRadius:'50%',width:28,height:28,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+            <button onClick={()=>{setShowEmailPopup(false);setTab('top');}} aria-label="Close email notification popup" style={{position:'absolute',top:14,right:14,background:'var(--g100)',border:'none',borderRadius:'50%',width:28,height:28,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
             {popupSent?(
               <div style={{textAlign:'center',padding:'16px 0'}}>
                 
@@ -4117,7 +4160,7 @@ function App(){
                   onKeyDown={async e=>{
                     if(e.key==='Enter'&&popupEmail){
                       try {
-                        const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
+                        const savedDays = Number(safeGetStorage('jobsearchy_search_days', 7));
                         await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
                         setPopupSent(true);
                         showToast('Digest sent!','success');
@@ -4133,7 +4176,7 @@ function App(){
                     if(popupSending)return;
                     setPopupSending(true);
                     try {
-                      const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
+                      const savedDays = Number(safeGetStorage('jobsearchy_search_days', 7));
                       await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
                       setPopupSent(true);
                       showToast('Digest sent!','success');

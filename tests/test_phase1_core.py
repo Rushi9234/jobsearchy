@@ -918,9 +918,42 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("Job hidden", html)
         self.assertIn("Undo", html)
 
+    def test_accessibility_keyboard_and_storage_safety_f7(self):
+        # F7: Accessible focus-visible styles, Escape modal closing, aria-labels, no nested buttons, safe localStorage
+        import re
+
+        with open("static/index.html", "r", encoding="utf-8") as f:
+            html = f.read()
+
+        # 1. High contrast :focus-visible style present
+        self.assertIn("*:focus-visible", html)
+        self.assertIn("outline:2px solid var(--i500) !important", html)
+
+        # 2. No interactive elements nested inside <a> tags (invalid HTML / a11y violation)
+        nested_buttons = re.findall(r'<a\b(?:(?!</a>)[\s\S])*?<button\b', html)
+        self.assertEqual(len(nested_buttons), 0, f"Found nested buttons inside <a>: {nested_buttons}")
+
+        # 3. Escape key listeners for modals and popups
+        self.assertIn("e.key === 'Escape'", html)
+        self.assertIn("window.addEventListener('keydown', handleKeyDown)", html)
+
+        # 4. aria-label present on icon-only buttons
+        self.assertIn('aria-label="Close application pitch modal"', html)
+        self.assertIn('aria-label="Close match factor modal"', html)
+        self.assertIn('aria-label="Close email alert bar"', html)
+        self.assertIn('aria-label="Delete application"', html)
+        self.assertIn('aria-label="Close email notification popup"', html)
+        self.assertIn('aria-label="Close flashcards"', html)
+
+        # 5. Safe storage helpers with try/catch wrapping
+        self.assertIn("function safeGetStorage(key, fallback = '')", html)
+        self.assertIn("function safeSetStorage(key, val)", html)
+        self.assertIn("function safeRemoveStorage(key)", html)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
