@@ -219,23 +219,30 @@ def run_pipeline(
     digest_jobs     = [j for j in scored_jobs if j["match_score"] >= MIN_SCORE_FOR_DIGEST]
     notified_ids    = []
 
+    sent_count = 0
     if send_telegram and not digest_only and high_score_jobs:
         logger.info("Sending %d Telegram alerts...", len(high_score_jobs))
         sent = send_job_alerts(high_score_jobs)
+        sent_count += (sent or 0)
         logger.info("  Telegram: %d sent", sent)
 
+    email_ok = False
     if send_email and digest_jobs:
         logger.info("Sending email digest (%d jobs)...", len(digest_jobs))
         ok = email_digest(digest_jobs)
+        email_ok = bool(ok)
         logger.info("  Email: %s", "sent" if ok else "failed")
 
     if digest_only and send_telegram and digest_jobs:
         tg_digest(digest_jobs[:10])
+        sent_count += 1
 
-    # Mark all alerted jobs as notified
-    notified_ids = [j.get("id") or j.get("job_id") for j in high_score_jobs if (j.get("id") or j.get("job_id"))]
-    if notified_ids:
-        mark_notified(notified_ids)
+    # Mark all alerted jobs as notified strictly if notification was sent
+    if sent_count > 0 or email_ok:
+        notified_ids = [j.get("id") or j.get("job_id") for j in high_score_jobs if (j.get("id") or j.get("job_id"))]
+        if notified_ids:
+            mark_notified(notified_ids)
+
 
     # ── Summary ───────────────────────────────────────────────────────────────
     elapsed = (datetime.now() - start_time).seconds

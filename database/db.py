@@ -275,11 +275,16 @@ def get_saved_jobs(db_path: Optional[str] = None) -> list[dict]:
 def mark_notified(job_ids: list, db_path: Optional[str] = None) -> None:
     if not job_ids:
         return
+    int_ids = [jid for jid in job_ids if isinstance(jid, int)]
+    str_ids = [str(jid) for jid in job_ids if isinstance(jid, str)]
     with get_conn(db_path) as conn:
-        conn.executemany(
-            "UPDATE jobs SET is_notified=1 WHERE id=? OR job_id=?",
-            [(jid, str(jid)) for jid in job_ids],
-        )
+        if int_ids:
+            placeholders = ",".join("?" * len(int_ids))
+            conn.execute(f"UPDATE jobs SET is_notified=1 WHERE id IN ({placeholders})", int_ids)
+        if str_ids:
+            placeholders = ",".join("?" * len(str_ids))
+            conn.execute(f"UPDATE jobs SET is_notified=1 WHERE job_id IN ({placeholders})", str_ids)
+
 
 
 def toggle_saved(job_id: int, saved: bool, db_path: Optional[str] = None) -> None:

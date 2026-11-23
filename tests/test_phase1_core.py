@@ -96,6 +96,25 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row[0], 1)
 
+    def test_mark_notified_string_job_id_does_not_match_different_row_integer_id(self):
+        # B2: Test with job_id '50005' on row id 50009 leaves row id 50005 un-notified.
+        init_db()
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id IN ('b2_alpha_unique', '50005') OR id IN (50005, 50009)")
+            conn.execute("INSERT INTO jobs (id, job_id, source, title, url, match_score, is_notified, scraped_at) VALUES (50005, 'b2_alpha_unique', 'test', 'Alpha', 'http://a.com', 80, 0, '2026-04-18T10:00:00Z')")
+            conn.execute("INSERT INTO jobs (id, job_id, source, title, url, match_score, is_notified, scraped_at) VALUES (50009, '50005', 'test', 'Beta', 'http://b.com', 85, 0, '2026-04-18T10:00:00Z')")
+
+        # Mark notified using string job_id "50005"
+        mark_notified(["50005"])
+
+        with get_conn() as conn:
+            row_alpha = conn.execute("SELECT is_notified FROM jobs WHERE id=50005").fetchone()
+            row_beta = conn.execute("SELECT is_notified FROM jobs WHERE id=50009").fetchone()
+
+        self.assertEqual(row_beta["is_notified"], 1)
+        self.assertEqual(row_alpha["is_notified"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
+
