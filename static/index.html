@@ -911,11 +911,59 @@ const getAdminHeaders = (extra = {}) => {
   return token ? { ...extra, 'X-Admin-Token': token } : extra;
 };
 
-const api={
-  get:url=>fetch(url,{headers:getAdminHeaders()}).then(r=>r.json()).catch(()=>({})),
-  post:(url,d)=>fetch(url,{method:'POST',headers:getAdminHeaders({'Content-Type':'application/json'}),body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({})),
-  patch:(url,d)=>fetch(url,{method:'PATCH',headers:getAdminHeaders({'Content-Type':'application/json'}),body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({})),
-  upload:(url,fd)=>fetch(url,{method:'POST',headers:getAdminHeaders(),body:fd}).then(r=>r.json()).catch(()=>({}))
+async function apiFetch(url, opts = {}) {
+  const headers = getAdminHeaders(opts.headers || {});
+  let res;
+  try {
+    res = await fetch(url, { ...opts, headers });
+  } catch (err) {
+    throw new Error('Could not reach server');
+  }
+  let data = null;
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    try {
+      data = await res.json();
+    } catch (e) {
+      data = null;
+    }
+  } else {
+    try {
+      const text = await res.text();
+      try { data = JSON.parse(text); } catch (e) { data = { error: text || `HTTP ${res.status}` }; }
+    } catch (e) {}
+  }
+  if (!res.ok) {
+    const errorMsg = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+    const error = new Error(errorMsg);
+    error.status = res.status;
+    error.data = data;
+    throw error;
+  }
+  return data !== null ? data : {};
+}
+
+const api = {
+  get: (url, opts) => apiFetch(url, { ...opts, method: 'GET' }),
+  post: (url, d, opts) => apiFetch(url, {
+    ...opts,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(opts && opts.headers) },
+    body: JSON.stringify(d || {})
+  }),
+  patch: (url, d, opts) => apiFetch(url, {
+    ...opts,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(opts && opts.headers) },
+    body: JSON.stringify(d || {})
+  }),
+  upload: (url, fd, opts) => apiFetch(url, {
+    ...opts,
+    method: 'POST',
+    headers: { ...(opts && opts.headers) },
+    body: fd
+  }),
+  delete: (url, opts) => apiFetch(url, { ...opts, method: 'DELETE' })
 };
 
 function safeUrl(u){if(!u)return '#';try{const p=new URL(u,window.location.origin);return['http:','https:'].includes(p.protocol)?u:'#';}catch(e){return '#';}}
@@ -1920,32 +1968,46 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
   async function handleFile(file){
     if(!file||!['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/msword'].includes(file.type)&&!file.name.match(/\.(pdf|docx|doc)$/i)){showToast('PDF only','error');return;}
     setUploading(true);
-    const fd=new FormData();fd.append('resume',file);
-    const res=await api.upload('/api/upload-resume',fd);
-    setUploading(false);
-    if(res.error){showToast(res.error,'error');return;}
-    setProfile(res.profile);
-    showToast(`Resume parsed — ${fl(res.profile.skills).length} skills found! Now click Find My Jobs`,'success');
+    try {
+      const fd=new FormData();fd.append('resume',file);
+      const res=await api.upload('/api/upload-resume',fd);
+      setUploading(false);
+      setProfile(res.profile);
+      showToast(`Resume parsed — ${fl(res.profile?.skills).length} skills found! Now click Find My Jobs`,'success');
+    } catch(err) {
+      setUploading(false);
+      showToast(err.message || 'Upload failed', 'error');
+    }
   }
 
   async function findMyJobs(){
     if(!profile){showToast('Upload your resume first','error');return;}
     setPipelineRunning(true);
-    const r=await api.post('/api/run-pipeline',{days:7});
-    if(r.error){showToast(r.error,'error');setPipelineRunning(false);return;}
-    showToast('Searching jobs for you...','info');
-    onGoToJobs&&onGoToJobs('running');
-    // poll status
-    const iv=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s&&!s.running){
-        clearInterval(iv);
-        setPipelineRunning(false);
-        setPipelineDone(true);
-        window.dispatchEvent(new CustomEvent('pipeline-done'));
-        onGoToJobs&&onGoToJobs('done',s.message);
-      }
-    },1500);
+    try {
+      const r=await api.post('/api/run-pipeline',{days:7});
+      showToast('Searching jobs for you...','info');
+      onGoToJobs&&onGoToJobs('running');
+      // poll status
+      const iv=setInterval(async()=>{
+        try {
+          const s=await api.get('/api/pipeline-status');
+          if(s&&!s.running){
+            clearInterval(iv);
+            setPipelineRunning(false);
+            setPipelineDone(true);
+            window.dispatchEvent(new CustomEvent('pipeline-done'));
+            onGoToJobs&&onGoToJobs('done',s.message);
+          }
+        } catch(e) {
+          clearInterval(iv);
+          setPipelineRunning(false);
+          showToast(e.message || 'Could not reach server', 'error');
+        }
+      },1500);
+    } catch(err) {
+      setPipelineRunning(false);
+      showToast(err.message || 'Could not reach server', 'error');
+    }
   }
 
   return(
@@ -2141,19 +2203,32 @@ function JobsTab({showToast,mode}){
 
   async function loadJobs(overrideDays){
     setLoading(true);
-    const activeDays = overrideDays !== undefined ? overrideDays : days;
-    const p=new URLSearchParams({limit:300,min_score:minScore});
-    if(source)p.append('source',source);
-    if(activeDays)p.append('days',activeDays);
-    if(jobType&&jobType!=='all')p.append('job_type',jobType);
-    const data=await api.get(`/api/jobs?${p}`);
-    let result=Array.isArray(data)?data:[];
-    if(mode==='top')result=[...result].sort((a,b)=>(b.score||b.match_score||0)-(a.score||a.match_score||0)).filter(j=>(j.score||j.match_score||0)>=25);
-    if(mode==='saved')result=result.filter(j=>j.is_saved);
-    setJobs(result);setLoading(false);
+    try {
+      const activeDays = overrideDays !== undefined ? overrideDays : days;
+      const p=new URLSearchParams({limit:300,min_score:minScore});
+      if(source)p.append('source',source);
+      if(activeDays)p.append('days',activeDays);
+      if(jobType&&jobType!=='all')p.append('job_type',jobType);
+      const data=await api.get(`/api/jobs?${p}`);
+      let result=Array.isArray(data)?data:[];
+      if(mode==='top')result=[...result].sort((a,b)=>(b.score||b.match_score||0)-(a.score||a.match_score||0)).filter(j=>(j.score||j.match_score||0)>=25);
+      if(mode==='saved')result=result.filter(j=>j.is_saved);
+      setJobs(result);
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    } finally {
+      setLoading(false);
+    }
   }
 
-  async function handleSave(id){await api.post(`/api/jobs/${id}/save`,{});showToast('Saved!','success')}
+  async function handleSave(id){
+    try {
+      await api.post(`/api/jobs/${id}/save`,{});
+      showToast('Saved!','success');
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    }
+  }
 
   const filtered=jobs.filter(j=>{
     // Filter by job type using getJobType()
@@ -3265,31 +3340,48 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
   ];
 
   async function run(){
-    const r=await api.post('/api/run-pipeline',{days});
-    if(r.error){showToast(r.error,'error');return;}
-    showToast('Pipeline started','info');
-    // Rotate fun messages every 2.5s
-    let mi=0;setFunMsg(funMsgs[0]);
-    funRef.current=setInterval(()=>{mi=(mi+1)%funMsgs.length;setFunMsg(funMsgs[mi]);},2500);
-    ivRef.current=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s&&!s.error){
-        setStatus(s);
-        if(!s.running){
+    try {
+      const r=await api.post('/api/run-pipeline',{days});
+      showToast('Pipeline started','info');
+      // Rotate fun messages every 2.5s
+      let mi=0;setFunMsg(funMsgs[0]);
+      funRef.current=setInterval(()=>{mi=(mi+1)%funMsgs.length;setFunMsg(funMsgs[mi]);},2500);
+      ivRef.current=setInterval(async()=>{
+        try {
+          const s=await api.get('/api/pipeline-status');
+          if(s&&!s.error){
+            setStatus(s);
+            if(!s.running){
+              clearInterval(ivRef.current);
+              clearInterval(funRef.current);
+              setFunMsg('Done! Jobs are ready.');
+              setTimeout(()=>{setFunMsg('');setStatus(st=>({...st,progress:0}));},3000);
+              showToast(s.message,'success');
+              window.dispatchEvent(new CustomEvent('pipeline-done'));
+            }
+          }
+        } catch(e) {
           clearInterval(ivRef.current);
           clearInterval(funRef.current);
-          setFunMsg('Done! Jobs are ready.');
-          setTimeout(()=>{setFunMsg('');setStatus(st=>({...st,progress:0}));},3000);
-          showToast(s.message,'success');
-          window.dispatchEvent(new CustomEvent('pipeline-done'));
+          setFunMsg('');
+          showToast(e.message || 'Could not reach server', 'error');
         }
-      }
-    },1500);
+      },1500);
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    }
   }
 
   async function sendDigest(){
-    setSending(true);const r=await api.post('/api/send-digest',{email,days});setSending(false);
-    r.error?showToast(r.error,'error'):showToast('Digest sent!','success');
+    setSending(true);
+    try {
+      const r=await api.post('/api/send-digest',{email,days});
+      showToast('Digest sent!','success');
+    } catch(err) {
+      showToast(err.message || 'Send failed', 'error');
+    } finally {
+      setSending(false);
+    }
   }
 
   return(
@@ -3597,6 +3689,7 @@ function App(){
   },[theme]);
 
   const showToast=(msg,type='info')=>setToast({msg,type,id:Date.now()});
+  window.showToast = showToast;
 
   // Don't auto-load last person's profile — privacy
   useEffect(()=>{
@@ -3755,19 +3848,31 @@ function App(){
                 setAppPipelineRunning(true);
                 setTab("all");
                 setTimeout(()=>setShowFlashCards(true),800);
-                const r=await api.post('/api/run-pipeline',{days:7});
-                if(r.error){showToast(r.error,'error');setAppPipelineRunning(false);return;}
-                showToast('Searching jobs...','info');
-                const iv=setInterval(async()=>{
-                  const s=await api.get('/api/pipeline-status');
-                  if(s&&!s.running){
-                    clearInterval(iv);setAppPipelineRunning(false);setTab("top");
-                    setShowFlashCards(false);
-                    window.dispatchEvent(new CustomEvent('pipeline-done'));
-                    showToast(s.message,'success');
-                    setTimeout(()=>setShowEmailPopup(true),1500);
-                  }
-                },1500);
+                try {
+                  const r=await api.post('/api/run-pipeline',{days:7});
+                  showToast('Searching jobs...','info');
+                  const iv=setInterval(async()=>{
+                    try {
+                      const s=await api.get('/api/pipeline-status');
+                      if(s&&!s.running){
+                        clearInterval(iv);setAppPipelineRunning(false);setTab("top");
+                        setShowFlashCards(false);
+                        window.dispatchEvent(new CustomEvent('pipeline-done'));
+                        showToast(s.message,'success');
+                        setTimeout(()=>setShowEmailPopup(true),1500);
+                      }
+                    } catch(e) {
+                      clearInterval(iv);
+                      setAppPipelineRunning(false);
+                      setShowFlashCards(false);
+                      showToast(e.message || 'Could not reach server', 'error');
+                    }
+                  },1500);
+                } catch(err) {
+                  setAppPipelineRunning(false);
+                  setShowFlashCards(false);
+                  showToast(err.message || 'Could not reach server', 'error');
+                }
               }:null}
               findRunning={appPipelineRunning}
             />}
@@ -3815,10 +3920,14 @@ function App(){
                   style={{marginBottom:10,fontSize:13}}
                   onKeyDown={async e=>{
                     if(e.key==='Enter'&&popupEmail){
-                      const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
-                      const r=await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
-                      if(r&&r.success) setPopupSent(true);
-                      else showToast(r?.error||'Email failed','error');
+                      try {
+                        const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
+                        await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
+                        setPopupSent(true);
+                        showToast('Digest sent!','success');
+                      } catch(err) {
+                        showToast(err.message || 'Email failed','error');
+                      }
                     }
                   }}
                 />
@@ -3827,10 +3936,16 @@ function App(){
                     if(!popupEmail){showToast('Enter your email','error');return;}
                     if(popupSending)return;
                     setPopupSending(true);
-                    const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
-                    await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
-                    setPopupSending(false);
-                    setPopupSent(true);
+                    try {
+                      const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
+                      await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
+                      setPopupSent(true);
+                      showToast('Digest sent!','success');
+                    } catch(err) {
+                      showToast(err.message || 'Email failed','error');
+                    } finally {
+                      setPopupSending(false);
+                    }
                   }} disabled={popupSending} style={{flex:1,background:popupSending?'#6366f1':'var(--i600)',color:'#fff',border:'none',borderRadius:9,padding:'11px',fontSize:14,fontWeight:600,cursor:popupSending?'not-allowed':'pointer',fontFamily:'Bricolage Grotesque',display:'flex',alignItems:'center',justifyContent:'center',gap:8,opacity:popupSending?0.8:1}}>
                     {popupSending?<><span className="spinner"/>Sending...</>:'Send me the jobs'}
                   </button>
