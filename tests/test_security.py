@@ -155,4 +155,35 @@ class TestSecurityS4(unittest.TestCase):
         self.assertNotIn('host="0.0.0.0"', content)
 
 
+class TestSecurityS5(unittest.TestCase):
+
+    def setUp(self):
+        self.client = app.test_client()
+
+    def test_unknown_api_route_returns_404_json(self):
+        # GET /api/nope must return 404 JSON, not HTML index.html with 200
+        res = self.client.get("/api/nope")
+        self.assertEqual(res.status_code, 404)
+        data = res.get_json()
+        self.assertIsNotNone(data)
+        self.assertEqual(data.get("error"), "not found")
+
+    def test_unwhitelisted_static_file_returns_404(self):
+        # Disallowed static files like preview_ui.html or non-existent files must return 404
+        res1 = self.client.get("/preview_ui.html")
+        self.assertEqual(res1.status_code, 404)
+
+        res2 = self.client.get("/preview_x.html")
+        self.assertEqual(res2.status_code, 404)
+
+        res3 = self.client.get("/index.html.bak")
+        self.assertEqual(res3.status_code, 404)
+
+    def test_whitelisted_static_file_allowed(self):
+        # Allowed static files like index.html must return 200
+        res = self.client.get("/index.html")
+        self.assertEqual(res.status_code, 200)
+
+
+
 

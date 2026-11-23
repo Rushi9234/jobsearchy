@@ -221,11 +221,17 @@ def index():
     return send_from_directory("static", "index.html")
 
 
+STATIC_ALLOWLIST = {"index.html", "favicon.ico", "robots.txt", "manifest.json"}
+
+
 @app.route("/<path:filename>")
 def serve_static(filename):
-    if not filename.startswith("api/") and os.path.exists(os.path.join("static", filename)):
+    if filename.startswith("api/"):
+        return jsonify({"error": "not found"}), 404
+    base = os.path.basename(filename)
+    if base in STATIC_ALLOWLIST and os.path.exists(os.path.join("static", filename)):
         return send_from_directory("static", filename)
-    return send_from_directory("static", "index.html")
+    return jsonify({"error": "not found"}), 404
 
 
 @app.route("/api/download-handbook", methods=["GET"])
