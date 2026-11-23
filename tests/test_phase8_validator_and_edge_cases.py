@@ -204,3 +204,39 @@ class TestPhase8ValidatorAndEdgeCases:
         assert len(active_kws) <= 20
         # No duplicates
         assert len(active_kws) == len(set(active_kws))
+
+    def test_b9_requirements_contains_python_docx(self):
+        with open("requirements.txt", "r", encoding="utf-8") as f:
+            reqs = f.read().lower()
+        assert "python-docx" in reqs
+
+    def test_b9_upload_doc_legacy_rejected_with_informative_message(self):
+        client = web_portal.app.test_client()
+        doc_file = (io.BytesIO(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"), "resume.doc")
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "test-token"}):
+            r = client.post(
+                "/api/upload-resume",
+                data={"resume": doc_file},
+                content_type="multipart/form-data",
+                headers={"X-Admin-Token": "test-token"}
+            )
+            assert r.status_code == 400
+            data = r.get_json()
+            assert "doc" in data.get("error", "").lower()
+            assert "convert" in data.get("error", "").lower()
+
+    def test_b9_upload_docx_magic_bytes_validation(self):
+        client = web_portal.app.test_client()
+        # Invalid docx (not starting with PK\x03\x04)
+        corrupted_docx = (io.BytesIO(b"random text not a zip"), "resume.docx")
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "test-token"}):
+            r = client.post(
+                "/api/upload-resume",
+                data={"resume": corrupted_docx},
+                content_type="multipart/form-data",
+                headers={"X-Admin-Token": "test-token"}
+            )
+            assert r.status_code == 400
+            data = r.get_json()
+            assert "docx" in data.get("error", "").lower()
+

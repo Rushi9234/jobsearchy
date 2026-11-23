@@ -14,4 +14,5 @@ plotly
 python-dotenv
 rapidfuzz
 google-genai
+python-docx
 libsql-experimental; platform_system != "Windows" or python_version < "3.13"

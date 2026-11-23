@@ -282,14 +282,22 @@ def upload_resume():
     if "resume" not in request.files:
         return jsonify({"ok": False, "error": "No file provided"}), 400
     file = request.files["resume"]
-    if file.filename == "" or not allowed_file(file.filename):
-        return jsonify({"ok": False, "error": "PDF files only"}), 400
+    if file.filename == "":
+        return jsonify({"ok": False, "error": "No file provided"}), 400
 
-    # S6: Inspect magic bytes — reject unless starting with %PDF
+    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+    if ext == "doc":
+        return jsonify({"ok": False, "error": "Legacy .doc format is not supported. Please convert your resume to PDF or DOCX."}), 400
+    if ext not in ("pdf", "docx"):
+        return jsonify({"ok": False, "error": "Supported formats are PDF and DOCX only"}), 400
+
+    # S6 & B9: Inspect magic bytes — reject invalid file formats
     header = file.read(4)
     file.seek(0)
-    if header != b"%PDF":
+    if ext == "pdf" and header != b"%PDF":
         return jsonify({"ok": False, "error": "not a valid PDF"}), 400
+    elif ext == "docx" and header != b"PK\x03\x04":
+        return jsonify({"ok": False, "error": "not a valid DOCX"}), 400
 
     filename = secure_filename(file.filename)
     filepath = os.path.join(UPLOAD_FOLDER, filename)
