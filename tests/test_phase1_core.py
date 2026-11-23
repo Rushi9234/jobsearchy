@@ -842,9 +842,29 @@ class TestPhase1Core(unittest.TestCase):
         # 4. Animation delay capped at min(idx, 12) * 30ms
         self.assertIn("Math.min(idx, 12) * 30", html)
 
+    def test_optimistic_save_and_tracker_api_f5(self):
+        # F5: Optimistic save with rollback, eliminate alert(), and standard tracker api methods
+        with open("static/index.html", "r", encoding="utf-8") as f:
+            html = f.read()
+
+        # 1. alert() completely eliminated from static/index.html
+        self.assertNotIn("alert(", html)
+
+        # 2. Optimistic save with rollback on error in JobCard
+        self.assertIn("const prev = saved;", html)
+        self.assertIn("setSaved(!prev);", html)
+        self.assertIn("setSaved(prev); // rollback", html)
+        self.assertIn("Job removed from saved", html)
+        self.assertIn("Job saved!", html)
+
+        # 3. AppTrackerTab uses api.patch and api.delete instead of raw fetch
+        self.assertIn("api.patch('/api/tracker/'+id,{stage})", html)
+        self.assertIn("api.delete('/api/tracker/'+id)", html)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

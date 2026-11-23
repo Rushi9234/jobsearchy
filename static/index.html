@@ -1812,13 +1812,32 @@ function FitBreakdownModal({job, onClose}){
   );
 }
 
-function JobCard({job,onSave,idx,onOpenPitch,onOpenFit}){
+function JobCard({job,onSave,idx,onOpenPitch,onOpenFit,showToast}){
   const [saved,setSaved]=useState(job.is_saved);
   const [saving,setSaving]=useState(false);
   const [expanded,setExpanded]=useState(false);
   const ref=useRef();
   useEffect(()=>{const delay = Math.min(idx, 12) * 30; const t=setTimeout(()=>ref.current&&ref.current.classList.add('vis'),delay);return()=>clearTimeout(t)},[idx]);
-  async function handleSave(){setSaving(true);await onSave(job.id||job.job_id);setSaved(s=>!s);setSaving(false)}
+  async function handleSave(){
+    const prev = saved;
+    setSaved(!prev);
+    setSaving(true);
+    try {
+      if (onSave) {
+        await onSave(job.id || job.job_id);
+      } else {
+        await api.post(`/api/jobs/${job.id || job.job_id}/save`, {});
+      }
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) toastFn(prev ? 'Job removed from saved' : 'Job saved!', 'success');
+    } catch (err) {
+      setSaved(prev); // rollback
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) toastFn(err.message || 'Could not save job', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
   const score=Math.round(job.score||job.match_score||0);
   const tags=parseTags(job.skills_matched||job.tags);
   const jtype=getJobType(job);
@@ -2402,7 +2421,7 @@ function JobsTab({showToast,mode,pipeline}){
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
             Email me jobs
           </button>
-          <button onClick={async()=>{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(safeUrl(r.url),'_blank');else alert('No jobs yet!');}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
+          <button onClick={async()=>{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(safeUrl(r.url),'_blank');else showToast('No jobs yet!','error');}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
         </div>
       </div>
 
@@ -2427,7 +2446,7 @@ function JobsTab({showToast,mode,pipeline}){
                   setTimeout(()=>{setBarSent(false);setShowEmailBar(false);},2000);
                 } else {
                   setBarSent(false);
-                  alert(r?.error||'Email failed. Check Render environment variables.');
+                  showToast(r?.error||'Email failed. Check Render environment variables.','error');
                 }
               }} disabled={barSent==='sending'||barSent===true}
               style={{background:'#1d4ed8',color:'#fff',border:'none',borderRadius:7,padding:'7px 14px',fontSize:12,fontWeight:600,cursor:barSent?'not-allowed':'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:5,minWidth:70,justifyContent:'center'}}>
@@ -3043,21 +3062,35 @@ function AppTrackerTab({showToast}){
   const [filter,setFilter]=React.useState('All');
   async function addEntry(){
     if(!form.company||!form.role){showToast('Company and role required','error');return;}
-    const r=await api.post('/api/tracker',form);
-    if(r.success){
-      const d=await api.get('/api/tracker');
-      if(Array.isArray(d))setEntries(d);
-      setForm({company:'',role:'',url:'',stage:'Applied',note:''});setAdding(false);
-      showToast('Application tracked!','success');
+    try {
+      const r=await api.post('/api/tracker',form);
+      if(r.success){
+        const d=await api.get('/api/tracker');
+        if(Array.isArray(d))setEntries(d);
+        setForm({company:'',role:'',url:'',stage:'Applied',note:''});setAdding(false);
+        showToast('Application tracked!','success');
+      }
+    } catch(err) {
+      showToast(err.message || 'Could not track application', 'error');
     }
   }
   async function updateStage(id,stage){
-    await fetch('/api/tracker/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({stage})});
-    setEntries(entries.map(e=>e.id===id?{...e,stage}:e));
+    try {
+      await api.patch('/api/tracker/'+id,{stage});
+      setEntries(entries.map(e=>e.id===id?{...e,stage}:e));
+      showToast('Stage updated!','success');
+    } catch(err) {
+      showToast(err.message || 'Could not update stage', 'error');
+    }
   }
   async function remove(id){
-    await fetch('/api/tracker/'+id,{method:'DELETE'});
-    setEntries(entries.filter(e=>e.id!==id));
+    try {
+      await api.delete('/api/tracker/'+id);
+      setEntries(entries.filter(e=>e.id!==id));
+      showToast('Application removed','info');
+    } catch(err) {
+      showToast(err.message || 'Could not remove application', 'error');
+    }
   }
   const counts=APP_STAGES.reduce((a,s)=>({...a,[s]:entries.filter(e=>e.stage===s).length}),{});
   const filtered=filter==='All'?entries:entries.filter(e=>e.stage===filter);
