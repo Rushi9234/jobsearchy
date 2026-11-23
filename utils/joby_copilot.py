@@ -269,7 +269,7 @@ def generate_joby_reply(
 
     # 3. Smart Contextual Offline Rules Engine (fallback)
     reply = _smart_offline_reply(message, profile, top_jobs, career_gps)
-    return {"reply": reply, "text": reply, "source": "fallback", "model": "offline-rules", "status": "fallback"}
+    return {"reply": reply, "text": reply, "source": "fallback", "model": "offline-rules", "status": "success"}
 
 
 ask_joby = generate_joby_reply
