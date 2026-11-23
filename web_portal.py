@@ -1450,6 +1450,8 @@ if __name__ == "__main__":
             sys.stdout.reconfigure(encoding="utf-8")
         except Exception:
             pass
-    print("[JobSearchy] Server starting at http://localhost:5000")
+    port = int(os.environ.get("PORT", 5000))
+    debug_mode = os.environ.get("FLASK_DEBUG") == "1"
+    print(f"[JobSearchy] Server starting at http://127.0.0.1:{port} (debug={debug_mode})")
     print("[JobSearchy] Supported Resume Formats: PDF, DOCX, DOC")
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    app.run(debug=debug_mode, host="127.0.0.1", port=port)

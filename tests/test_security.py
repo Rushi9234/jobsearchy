@@ -144,3 +144,15 @@ class TestSecurityS3(unittest.TestCase):
         self.assertEqual(res.get_json().get("success"), True)
 
 
+class TestSecurityS4(unittest.TestCase):
+
+    def test_no_hardcoded_debug_true_on_all_interfaces(self):
+        # S4: app.run(debug=True, host="0.0.0.0") must not exist
+        wp_path = Path(__file__).resolve().parent.parent / "web_portal.py"
+        with open(wp_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertNotIn("debug=True", content)
+        self.assertNotIn('host="0.0.0.0"', content)
+
+
+
