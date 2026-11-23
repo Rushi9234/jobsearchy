@@ -269,7 +269,8 @@ def _build_html(
     above_30     = sum(1 for j in jobs if j.get("match_score",0) >= 30)
     source_count = len(set(j.get("source","") for j in jobs))
 
-    first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
+    raw_first = user_name.split()[0] if user_name and user_name != "there" else "there"
+    first_name = html.escape(raw_first)
 
     top_section         = _section("Top Matches For You", "&#9733;", top, "#2563eb")
     internship_section  = _section("Internships", "&#128188;", remaining_internships, "#16a34a")
@@ -472,8 +473,19 @@ def send_daily_digest(
     if cfg.get("resend_api_key"):
         try:
             from_field = "JobSearchy <onboarding@resend.dev>"
-            if cfg.get("sender_email") and "@" in cfg["sender_email"] and "<" in cfg["sender_email"]:
-                from_field = cfg["sender_email"]
+            if cfg.get("sender_email") and "@" in cfg["sender_email"]:
+                if "<" in cfg["sender_email"]:
+                    from_field = cfg["sender_email"]
+                else:
+                    from_field = f"JobSearchy <{cfg['sender_email']}>"
+
+            if "onboarding@resend.dev" in from_field:
+                logger.warning(
+                    "[Email via Resend] Using Resend sandbox sender (%s). "
+                    "Note: onboarding@resend.dev can only deliver to the verified account owner email. "
+                    "To send to external recipients, configure a verified domain in MAIL_FROM.",
+                    from_field
+                )
 
             payload = {
                 "from": from_field,
@@ -495,7 +507,15 @@ def send_daily_digest(
                 logger.info("[Email via Resend HTTPS] Successfully sent to %s (%d jobs)", cfg["recipient_email"], len(jobs))
                 return EmailResult(ok=True, sent=len(jobs), reason="sent via Resend")
             else:
-                logger.error("[Email via Resend] API returned HTTP %d: %s", resp.status_code, resp.text)
+                err_text = resp.text
+                if "onboarding@resend.dev" in from_field and ("domain" in err_text.lower() or "verify" in err_text.lower() or resp.status_code == 403):
+                    logger.error(
+                        "[Email via Resend] Delivery failed (HTTP %d): %s. "
+                        "onboarding@resend.dev cannot send to external recipients. Please verify a domain and set MAIL_FROM.",
+                        resp.status_code, err_text
+                    )
+                else:
+                    logger.error("[Email via Resend] API returned HTTP %d: %s", resp.status_code, err_text)
         except Exception as e:
             logger.error("[Email via Resend] Request error: %s", e)
 

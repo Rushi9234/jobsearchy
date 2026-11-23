@@ -52,6 +52,13 @@ class TestPhase2Backend(unittest.TestCase):
         self.assertNotIn("<img src=x", card_html)
         self.assertIn("&lt;script&gt;", card_html)
 
+    def test_digest_html_escapes_candidate_name_b11(self):
+        from notifiers.email_notifier import _build_html
+        html_out = _build_html([], user_name="<b>John</b> <script>alert('xss')</script>")
+        self.assertNotIn("<b>", html_out)
+        self.assertNotIn("<script>", html_out)
+        self.assertIn("&lt;b&gt;John&lt;/b&gt;", html_out)
+
     def test_send_daily_digest_empty_jobs(self):
         res = send_daily_digest(jobs=[], recipient_email="test@example.com")
         self.assertFalse(res)
