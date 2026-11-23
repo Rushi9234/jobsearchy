@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from scrapers.pmis_scraper import scrape_pmis_jobs
 from scrapers.open_jobs_scraper import scrape_open_jobs, scrape_jobicy, scrape_arbeitnow
+import pytest
 import scrapers.wellfound_scraper as wellfound
 import scrapers.naukri_scraper as naukri
 from scheduler import get_searchy_root
@@ -31,8 +32,13 @@ class TestPhase4Scrapers(unittest.TestCase):
             self.assertIn("government", j["tags"])
         self.assertTrue(any("5,000" in j["stipend"] for j in jobs))
 
+    @pytest.mark.network
     def test_open_jobs_scraper_schema(self):
-        jobs = scrape_open_jobs(keywords=["python", "data"], limit=6)
+        try:
+            jobs = scrape_open_jobs(keywords=["python", "data"], limit=6)
+        except Exception as e:
+            self.skipTest(f"Network unavailable: {e}")
+            return
         self.assertIsInstance(jobs, list)
         for j in jobs:
             self.assertIn("job_id", j)

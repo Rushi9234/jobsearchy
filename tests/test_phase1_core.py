@@ -950,9 +950,53 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("function safeSetStorage(key, val)", html)
         self.assertIn("function safeRemoveStorage(key)", html)
 
+    def test_test_environment_isolation_and_network_marker_t1(self):
+        # T1: SEARCHY_DB env var support, conftest.py test isolation, pytest.ini network marker
+        import os
+        from database.db import _connect, init_db
+
+        # 1. SEARCHY_DB environment variable redirection
+        custom_test_db = str(ROOT / "tests" / "scratch_t1_tmp.db")
+        old_val = os.environ.get("SEARCHY_DB")
+        try:
+            os.environ["SEARCHY_DB"] = custom_test_db
+            conn = _connect()
+            # In SQLite on Windows, path matches
+            db_file = conn.execute("PRAGMA database_list").fetchall()[0][2]
+            self.assertEqual(Path(db_file).resolve(), Path(custom_test_db).resolve())
+            conn.close()
+        finally:
+            if old_val is not None:
+                os.environ["SEARCHY_DB"] = old_val
+            else:
+                os.environ.pop("SEARCHY_DB", None)
+            if Path(custom_test_db).exists():
+                try:
+                    Path(custom_test_db).unlink()
+                except Exception:
+                    pass
+
+        # 2. conftest.py exists and defines isolate_test_environment
+        conftest_path = ROOT / "tests" / "conftest.py"
+        self.assertTrue(conftest_path.exists())
+        with open(conftest_path, "r", encoding="utf-8") as f:
+            conftest_content = f.read()
+        self.assertIn("isolate_test_environment", conftest_content)
+        self.assertIn("SEARCHY_DB", conftest_content)
+        self.assertIn("PROFILE_PATH", conftest_content)
+
+        # 3. pytest.ini exists and registers network marker
+        ini_path = ROOT / "pytest.ini"
+        self.assertTrue(ini_path.exists())
+        with open(ini_path, "r", encoding="utf-8") as f:
+            ini_content = f.read()
+        self.assertIn("markers =", ini_content)
+        self.assertIn("network:", ini_content)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

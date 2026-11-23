@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Generator, Any
 
-DB_PATH = Path(__file__).resolve().parent.parent / "searchy.db"
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "searchy.db"
+DB_PATH = Path(os.environ.get("SEARCHY_DB", str(DEFAULT_DB_PATH)))
 logger = logging.getLogger(__name__)
 
 
@@ -36,7 +37,7 @@ def _connect(db_path: Optional[str] = None):
         except Exception as e:
             logger.warning("[DB] Failed to connect to Turso cloud: %s. Falling back to local SQLite.", e)
 
-    path = db_path or str(DB_PATH)
+    path = db_path or os.environ.get("SEARCHY_DB") or str(DB_PATH)
     conn = sqlite3.connect(path, timeout=15, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
@@ -237,7 +238,7 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_action ON feedback(action)")
         except Exception:
             pass
-    logger.info("Database initialized at %s", DB_PATH)
+    logger.info("Database initialized at %s", db_path or os.environ.get("SEARCHY_DB") or str(DB_PATH))
 
 
 def safe_int(value: Any, default: int = 15, lo: Optional[int] = 1, hi: Optional[int] = 100) -> int:
