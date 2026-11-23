@@ -1,0 +1,81 @@
+"""
+tests/test_security.py — Phase 1 Security Test Suite
+Tests for:
+  - S1: Open email relay on /api/send-digest
+"""
+
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from web_portal import app
+
+
+class TestSecurityS1(unittest.TestCase):
+
+    def setUp(self):
+        self.client = app.test_client()
+        os.environ["ADMIN_TOKEN"] = "test-secret-token-12345"
+        os.environ["DIGEST_TO"] = "owner@domain.com"
+
+    def tearDown(self):
+        os.environ.pop("ADMIN_TOKEN", None)
+        os.environ.pop("DIGEST_TO", None)
+
+    def test_send_digest_unauthorized_without_token(self):
+        # Without X-Admin-Token header -> must be 401
+        res = self.client.post("/api/send-digest", json={"email": "victim@evil.com"})
+        self.assertEqual(res.status_code, 401)
+        data = res.get_json()
+        self.assertEqual(data.get("ok"), False)
+
+    def test_send_digest_unauthorized_with_wrong_token(self):
+        # With incorrect X-Admin-Token header -> must be 401
+        res = self.client.post(
+            "/api/send-digest",
+            json={"email": "victim@evil.com"},
+            headers={"X-Admin-Token": "wrong-token"}
+        )
+        self.assertEqual(res.status_code, 401)
+        data = res.get_json()
+        self.assertEqual(data.get("ok"), False)
+
+    @patch("web_portal.send_daily_digest")
+    def test_send_digest_ignores_body_email_and_uses_digest_to(self, mock_send):
+        mock_send.return_value = True
+
+        res = self.client.post(
+            "/api/send-digest",
+            json={"email": "attacker-choice@evil.com"},
+            headers={"X-Admin-Token": "test-secret-token-12345"}
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertEqual(data.get("ok"), True)
+
+        # Verify mock was called with owner@domain.com, NOT attacker-choice@evil.com
+        mock_send.assert_called_once()
+        _, kwargs = mock_send.call_args
+        self.assertEqual(kwargs.get("recipient_email"), "owner@domain.com")
+
+    @patch("web_portal.send_daily_digest")
+    def test_send_digest_rate_limit(self, mock_send):
+        mock_send.return_value = True
+
+        # Clear any existing timestamps for rate limit
+        import web_portal
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
+
+        headers = {"X-Admin-Token": "test-secret-token-12345"}
+
+        # 3 calls should succeed
+        for _ in range(3):
+            r = self.client.post("/api/send-digest", headers=headers)
+            self.assertEqual(r.status_code, 200)
+
+        # 4th call within same hour must hit rate limit
+        r4 = self.client.post("/api/send-digest", headers=headers)
+        self.assertEqual(r4.status_code, 429)
+        self.assertEqual(r4.get_json().get("ok"), False)

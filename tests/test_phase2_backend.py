@@ -58,11 +58,16 @@ class TestPhase2Backend(unittest.TestCase):
 
     def test_send_digest_endpoint_success(self):
         client = app.test_client()
-        with patch("web_portal.send_daily_digest", return_value=True):
-            resp = client.post("/api/send-digest", json={"email": "tester@example.com"})
-            self.assertEqual(resp.status_code, 200)
-            data = resp.get_json()
-            self.assertTrue(data.get("success"))
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "secret-token", "DIGEST_TO": "owner@example.com"}):
+            with patch("web_portal.send_daily_digest", return_value=True):
+                resp = client.post(
+                    "/api/send-digest",
+                    json={"email": "tester@example.com"},
+                    headers={"X-Admin-Token": "secret-token"}
+                )
+                self.assertEqual(resp.status_code, 200)
+                data = resp.get_json()
+                self.assertTrue(data.get("success"))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import time
+import hmac
 import sqlite3
 import re
 from datetime import datetime, timezone, timedelta
@@ -85,6 +86,10 @@ pipeline_status = {"running": False, "message": "Idle", "progress": 0}
 
 # Tracks background rescoring so the frontend can poll if it wants
 rescore_status = {"running": False, "done": 0, "total": 0, "message": "Idle"}
+
+# Rate limiting for sensitive operations
+_digest_call_timestamps = []
+_digest_lock = threading.Lock()
 
 
 def allowed_file(filename):
@@ -252,9 +257,17 @@ def upload_resume():
             "rescoring_started": True,
             "message":          "Resume parsed. Rescoring old jobs in background.",
         })
+    except ValueError as ve:
+        logger.warning(f"[upload-resume] Validation rejected: {ve}")
+        try:
+            if os.path.exists(filepath):
+                os.remove(filepath)
+        except Exception:
+            pass
+        return jsonify({"error": str(ve), "code": "INVALID_RESUME"}), 400
     except Exception as e:
         logger.exception("[upload-resume] failed")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": f"Failed to parse resume: {str(e)}"}), 500
 
 
 @app.route("/api/rescore-status", methods=["GET"])
@@ -764,19 +777,198 @@ def get_jobs():
 @app.route("/api/jobs/<int:job_id>/coverage", methods=["GET"])
 def get_job_coverage(job_id):
     """Get coverage score for a single job."""
-    if not os.path.exists("profile.json"):
+    profile = _get_active_profile()
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-    with open("profile.json") as f:
-        profile = json.load(f)
     profile_skills = (
         profile.get("summary", {}).get("all_skills")
         or flatten_skills(profile.get("skills", []))
     )
-    jobs = get_all_jobs(limit=100000)
-    job = next((j for j in jobs if j.get("id") == job_id), None)
-    if not job:
-        return jsonify({"error": "Job not found"}), 404
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return jsonify({"error": "Job not found"}), 404
+        job = dict(row)
     return jsonify(coverage_score(profile_skills, job))
+
+
+@app.route("/api/job-fit-breakdown/<job_id>", methods=["GET"])
+def job_fit_breakdown(job_id):
+    """Returns detailed skill fit breakdown (matched vs gaps) for a single job."""
+    profile = _get_active_profile()
+    profile_skills = (
+        profile.get("summary", {}).get("all_skills")
+        or flatten_skills(profile.get("skills", []))
+    )
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id=? OR job_id=?", (job_id, str(job_id))).fetchone()
+        if not row:
+            return jsonify({"error": "Job not found"}), 404
+        job = dict(row)
+
+    cov = coverage_score(profile_skills, job)
+    explanation = matcher_explain(profile, job)
+    return jsonify({
+        "job_id": job.get("id"),
+        "title": job.get("title"),
+        "company": job.get("company"),
+        "score": round(job.get("match_score") or 0),
+        "coverage_pct": cov.get("coverage_pct", 0),
+        "level": cov.get("level", "Moderate"),
+        "fit_tier": cov.get("level", "Moderate Match"),
+        "matched_skills": cov.get("matched", []),
+        "missing_skills": cov.get("missing", []),
+        "top_gap": cov.get("missing", ["None"])[0] if cov.get("missing") else None,
+        "explanation": explanation
+    })
+
+
+@app.route("/api/generate-pitch", methods=["POST"])
+def generate_pitch():
+    """
+    Generates a tailored 3-bullet pitch and a cold LinkedIn/email message
+    matching the user's resume skills to this specific job.
+    Uses fast Groq (Qwen 3.8 / GPT-OSS 20B) in ~1.2s with smart offline fallback.
+    """
+    data = request.get_json(silent=True) or {}
+    job_id = data.get("job_id")
+    title = data.get("title") or data.get("custom_role", "")
+    company = data.get("company") or data.get("custom_company", "")
+    desc = data.get("description", "")
+    tags = data.get("tags", [])
+
+    if job_id:
+        with get_conn() as conn:
+            row = conn.execute("SELECT title, company, description, tags, match_score FROM jobs WHERE id=? OR job_id=?", (job_id, str(job_id))).fetchone()
+            if row:
+                title = row["title"] or title
+                company = row["company"] or company
+                desc = row["description"] or desc
+                try:
+                    tags = json.loads(row["tags"]) if row["tags"] else tags
+                except Exception:
+                    pass
+
+    profile = _get_active_profile()
+    name = profile.get("name") or "Candidate"
+    skills = profile.get("skills") or []
+    if isinstance(skills, dict):
+        skills = skills.get("technical", []) + skills.get("soft", [])
+    skills_str = ", ".join(skills[:15]) if skills else "Python, Web Development, Problem Solving"
+
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        import requests
+        prompt = f"""You are an elite tech career coach.
+Candidate: {name}
+Candidate Skills: {skills_str}
+
+Target Job: {title} at {company}
+Job Description: {desc[:1500]}
+Required/Tagged Skills: {', '.join(tags) if isinstance(tags, list) else str(tags)}
+
+Generate a tailored application pitch in STRICT JSON format:
+{{
+  "pitch_bullets": [
+    "Highlight connecting candidate skill directly to job requirement",
+    "Specific technical capability or project relevance",
+    "Enthusiastic closing value proposition"
+  ],
+  "cold_message": "Under 60 words: Polite, high-impact LinkedIn connection or cold email note to the hiring manager.",
+  "talking_points": ["Key topic 1", "Key topic 2"]
+}}
+"""
+        models = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+        headers = {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"}
+        for m in models:
+            try:
+                res = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": m,
+                        "messages": [
+                            {"role": "system", "content": "You are a professional JSON career assistant. Output only JSON."},
+                            {"role": "user", "content": prompt}
+                        ],
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.2,
+                        "max_tokens": 800
+                    },
+                    timeout=5
+                )
+                if res.status_code == 200:
+                    payload = json.loads(res.json()["choices"][0]["message"]["content"])
+                    return jsonify({
+                        "success": True,
+                        "pitch_bullets": payload.get("pitch_bullets", []),
+                        "cold_message": payload.get("cold_message", ""),
+                        "talking_points": payload.get("talking_points", []),
+                        "model_used": m,
+                        "data": payload
+                    })
+            except Exception:
+                continue
+
+    # Fallback if offline
+    overlapping = [s for s in skills if any(s.lower() in str(t).lower() for t in tags)] or skills[:3]
+    skills_mention = ", ".join(overlapping[:3]) if overlapping else "my technical background"
+    fallback_data = {
+        "pitch_bullets": [
+            f"Strong foundation in {skills_mention} directly aligned with {title} requirements.",
+            f"Demonstrated hands-on project experience solving real-world challenges at speed.",
+            f"Eager to contribute immediately to {company}'s engineering objectives."
+        ],
+        "cold_message": f"Hi! I recently came across the {title} opening at {company}. With hands-on experience in {skills_mention}, I am confident I can add immediate value to your team. I'd love to connect and share my work!",
+        "talking_points": overlapping[:2] or ["Core Software Engineering", "Problem Solving"]
+    }
+    return jsonify({
+        "success": True,
+        "pitch_bullets": fallback_data["pitch_bullets"],
+        "cold_message": fallback_data["cold_message"],
+        "talking_points": fallback_data["talking_points"],
+        "model_used": "offline-template",
+        "data": fallback_data
+    })
+
+
+@app.route("/api/export-jobs-csv", methods=["GET"])
+def export_jobs_csv():
+    """
+    Exports saved jobs or applications as a downloadable CSV spreadsheet.
+    """
+    import csv
+    import io
+    from flask import Response
+
+    export_type = request.args.get("type", "saved")  # 'saved' | 'tracker' | 'all'
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    if export_type == "tracker":
+        writer.writerow(["ID", "Company", "Role", "Stage", "Applied Date", "Notes", "Job URL"])
+        with get_conn() as conn:
+            rows = conn.execute("SELECT id, company, role, stage, applied_at, note, url FROM app_tracker ORDER BY id DESC").fetchall()
+            for r in rows:
+                writer.writerow([r["id"], r["company"], r["role"], r["stage"], r["applied_at"], r["note"] or "", r["url"] or ""])
+        filename = "JobSearchy_Applications_Tracker.csv"
+    else:
+        writer.writerow(["Title", "Company", "Location", "Match Score (%)", "Source", "Duration", "Stipend", "URL", "Date Scraped"])
+        with get_conn() as conn:
+            if export_type == "saved":
+                rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs WHERE is_saved=1 ORDER BY match_score DESC").fetchall()
+            else:
+                rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs ORDER BY match_score DESC LIMIT 500").fetchall()
+            for r in rows:
+                writer.writerow([r["title"], r["company"] or "", r["location"] or "", round(r["match_score"] or 0), r["source"], r["duration"] or "", r["stipend"] or "", r["url"], r["scraped_at"] or ""])
+        filename = f"JobSearchy_{export_type.capitalize()}_Jobs.csv"
+
+    output.seek(0)
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
 
 
 @app.route("/api/jobs/top", methods=["GET"])
@@ -792,9 +984,9 @@ def get_saved():
 
 @app.route("/api/jobs/<int:job_id>/save", methods=["POST"])
 def save_job(job_id):
-    jobs = get_all_jobs(limit=100000)
-    job  = next((j for j in jobs if j.get("id") == job_id), None)
-    currently_saved = job.get("is_saved", False) if job else False
+    with get_conn() as conn:
+        row = conn.execute("SELECT is_saved FROM jobs WHERE id=?", (job_id,)).fetchone()
+        currently_saved = bool(row["is_saved"]) if row else False
     toggle_saved(job_id, not currently_saved)
     return jsonify({"success": True, "saved": not currently_saved})
 
@@ -808,11 +1000,24 @@ def get_statistics():
 # ── Send email digest ─────────────────────────────────────────────────────────
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
+    # S1 Security Guard: Require X-Admin-Token
+    admin_token = os.environ.get("ADMIN_TOKEN", "")
+    req_token = request.headers.get("X-Admin-Token", "")
+    if not admin_token or not hmac.compare_digest(req_token, admin_token):
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+
+    # S1 Rate Limit: Maximum 3 calls per hour
+    now = time.time()
+    with _digest_lock:
+        _digest_call_timestamps[:] = [t for t in _digest_call_timestamps if now - t < 3600]
+        if len(_digest_call_timestamps) >= 3:
+            return jsonify({"ok": False, "error": "rate limit exceeded: max 3 calls per hour"}), 429
+        _digest_call_timestamps.append(now)
+
     try:
-        data            = request.get_json() or {}
-        recipient_email = data.get("email", "").strip()
-        days            = data.get("days", None)
-        jobs            = get_top_jobs(limit=100)
+        data = request.get_json(silent=True) or {}
+        days = data.get("days", None)
+        jobs = get_top_jobs(limit=100)
 
         if days is not None:
             cutoff = datetime.now() - timedelta(days=int(days))
@@ -835,17 +1040,20 @@ def send_digest():
 
         profile_data = {}
         if os.path.exists("profile.json"):
-            with open("profile.json") as f:
-                profile_data = json.load(f)
+            try:
+                with open("profile.json", encoding="utf-8") as f:
+                    profile_data = json.load(f)
+            except Exception:
+                profile_data = {}
 
         user_name  = profile_data.get("name", "there")
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
                      flatten_skills(profile_data.get("skills", []))
 
-        # Use provided email or fallback to profile email then env var
-        to_email = recipient_email or profile_data.get("email") or os.getenv("MAIL_TO", "")
+        # S1: Never read recipient from request body. Send strictly to owner's env address.
+        to_email = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
         if not to_email:
-            return jsonify({"error": "No recipient email. Please enter your email address."}), 400
+            return jsonify({"ok": False, "error": "DIGEST_TO not configured"}), 400
 
         result = send_daily_digest(
             jobs,
@@ -854,14 +1062,13 @@ def send_digest():
             all_skills=all_skills,
         )
         if result:
-            return jsonify({"success": True, "message": f"Email sent to {to_email}!"})
+            return jsonify({"ok": True, "success": True, "message": f"Email digest sent to {to_email}!"})
         else:
-            return jsonify({
-                "error": "Email delivery failed. Render free tier blocks outbound SMTP ports (465/587). Please set RESEND_API_KEY in environment variables for instant HTTPS delivery, or verify MAIL_FROM and MAIL_PASS."
-            }), 500
+            logger.error("[send-digest] Delivery failed from send_daily_digest")
+            return jsonify({"ok": False, "error": "send failed"}), 500
     except Exception as e:
-        logger.exception("[send-digest] failed")
-        return jsonify({"error": str(e)}), 500
+        logger.exception("[send-digest] failed: %s", e)
+        return jsonify({"ok": False, "error": "send failed"}), 500
 
 
 # ── Application Tracker API ───────────────────────────────────────────────────
