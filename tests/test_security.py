@@ -227,6 +227,53 @@ class TestSecurityS6(unittest.TestCase):
         self.assertIn("not a valid PDF", data.get("error", ""))
 
 
+class TestSecurityS7(unittest.TestCase):
+
+    def setUp(self):
+        self.client = app.test_client()
+        os.environ["ADMIN_TOKEN"] = "test-secret-token-12345"
+        import web_portal
+        if hasattr(web_portal, "_llm_requests_by_ip"):
+            web_portal._llm_requests_by_ip.clear()
+
+    def tearDown(self):
+        os.environ.pop("ADMIN_TOKEN", None)
+
+    def test_joby_chat_message_exceeding_500_chars_rejected(self):
+        # 600-char message must return 400
+        long_msg = "x" * 600
+        res = self.client.post(
+            "/api/joby-chat",
+            json={"message": long_msg},
+            headers={"X-Admin-Token": "test-secret-token-12345"}
+        )
+        self.assertEqual(res.status_code, 400)
+        data = res.get_json()
+        self.assertEqual(data.get("ok"), False)
+        self.assertIn("input too long", data.get("error", ""))
+
+    def test_llm_rate_limiting_11th_request_returns_429(self):
+        # 10 requests allowed per minute per IP, 11th returns 429
+        headers = {"X-Admin-Token": "test-secret-token-12345"}
+        for i in range(10):
+            res = self.client.post(
+                "/api/joby-chat",
+                json={"message": f"Hello {i}"},
+                headers=headers
+            )
+            self.assertIn(res.status_code, [200, 400])
+
+        # 11th call
+        res_11 = self.client.post(
+            "/api/joby-chat",
+            json={"message": "11th request"},
+            headers=headers
+        )
+        self.assertEqual(res_11.status_code, 429)
+        self.assertEqual(res_11.get_json().get("ok"), False)
+
+
+
 
 
 

@@ -77,7 +77,7 @@ def _chat_with_groq(messages: List[Dict[str, str]], api_key: str) -> Optional[st
             "model": model,
             "messages": messages,
             "temperature": 0.5,
-            "max_tokens": 800,
+            "max_tokens": 600,
         }
         try:
             resp = requests.post(GROQ_ENDPOINT, headers=headers, json=payload, timeout=5)
@@ -116,7 +116,7 @@ def _chat_with_gemini(system_prompt: str, user_message: str, api_key: str) -> Op
                     contents=prompt,
                     config=genai_types.GenerateContentConfig(
                         temperature=0.5,
-                        max_output_tokens=800,
+                        max_output_tokens=600,
                     ),
                 )
                 logger.info(f"[Joby Gemini] Generated reply using {model}")

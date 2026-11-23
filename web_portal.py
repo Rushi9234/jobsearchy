@@ -98,6 +98,27 @@ rescore_status = {"running": False, "done": 0, "total": 0, "message": "Idle"}
 _digest_call_timestamps = []
 _digest_lock = threading.Lock()
 
+_llm_rate_limit_lock = threading.Lock()
+_llm_requests_by_ip = {}  # ip -> list of float timestamps
+
+
+def check_llm_rate_limit():
+    """
+    S7 Helper: Enforce 10 requests/minute per IP across all LLM endpoints.
+    Returns 429 response if exceeded, else None.
+    """
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr) or "unknown"
+    if "," in ip:
+        ip = ip.split(",")[0].strip()
+    now = time.time()
+    with _llm_rate_limit_lock:
+        timestamps = _llm_requests_by_ip.setdefault(ip, [])
+        _llm_requests_by_ip[ip] = [t for t in timestamps if now - t < 60]
+        if len(_llm_requests_by_ip[ip]) >= 10:
+            return jsonify({"ok": False, "error": "rate limit exceeded: max 10 requests per minute"}), 429
+        _llm_requests_by_ip[ip].append(now)
+    return None
+
 
 def require_admin():
     """
@@ -367,9 +388,17 @@ def joby_chat():
     Accepts: { message: str, history?: list }
     Returns: { reply: str, model: str, status: 'success' }
     """
+    # S7: Rate limiting
+    err = check_llm_rate_limit()
+    if err:
+        return err
+
     body = request.get_json(silent=True) or {}
     message = body.get("message", "").strip()
     history = body.get("history", [])
+
+    if len(message) > 500:
+        return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
 
     if not message:
         return jsonify({"error": "Empty message", "status": "error"}), 400
@@ -875,7 +904,17 @@ def generate_pitch():
     matching the user's resume skills to this specific job.
     Uses fast Groq (Qwen 3.8 / GPT-OSS 20B) in ~1.2s with smart offline fallback.
     """
+    # S7: Rate limiting
+    err = check_llm_rate_limit()
+    if err:
+        return err
+
     data = request.get_json(silent=True) or {}
+    for f in ("title", "company", "custom_role", "custom_company", "notes"):
+        val = data.get(f)
+        if val and isinstance(val, str) and len(val) > 500:
+            return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
+
     job_id = data.get("job_id")
     title = data.get("title") or data.get("custom_role", "")
     company = data.get("company") or data.get("custom_company", "")
@@ -938,7 +977,7 @@ Generate a tailored application pitch in STRICT JSON format:
                         ],
                         "response_format": {"type": "json_object"},
                         "temperature": 0.2,
-                        "max_tokens": 800
+                        "max_tokens": 600
                     },
                     timeout=5
                 )
@@ -1196,8 +1235,15 @@ def skill_content():
       content_type — 'flashcard' | 'deep_dive' | 'gap_reason' (default: flashcard)
     Response is cached in SQLite — same skill only costs 1 API call globally.
     """
+    # S7: Rate limiting
+    err = check_llm_rate_limit()
+    if err:
+        return err
+
     skill = (request.args.get("skill") or "").strip()
     content_type = request.args.get("content_type", "flashcard")
+    if len(skill) > 500:
+        return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
     if not skill:
         return jsonify({"error": "skill query param required"}), 400
     if not GEMINI_ENABLED:
