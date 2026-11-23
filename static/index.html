@@ -966,6 +966,127 @@ const api = {
   delete: (url, opts) => apiFetch(url, { ...opts, method: 'DELETE' })
 };
 
+function usePipeline(options = {}) {
+  const [isRunning, setIsRunning] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [progress, setProgress] = useState(0);
+  const [lastResult, setLastResult] = useState(null);
+  const pollRef = useRef(null);
+  const activeRef = useRef(false);
+  activeRef.current = isRunning;
+
+  const stopPolling = () => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
+  const checkStatus = async () => {
+    try {
+      const s = await api.get('/api/pipeline-status');
+      if (s) {
+        setStatusMessage(s.message || '');
+        const p = typeof s.progress === 'number' ? s.progress : (s.running ? 50 : 100);
+        setProgress(p);
+        setLastResult(s);
+        if (s.running) {
+          if (!activeRef.current) setIsRunning(true);
+        } else {
+          if (activeRef.current) {
+            setIsRunning(false);
+            stopPolling();
+            window.dispatchEvent(new CustomEvent('pipeline-done', { detail: s }));
+            if (options.onDone) options.onDone(s);
+          }
+        }
+      }
+    } catch (err) {
+      if (err.message === 'Could not reach server') {
+        stopPolling();
+        setIsRunning(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    checkStatus();
+    const handleDone = (e) => {
+      setIsRunning(false);
+      stopPolling();
+      if (e && e.detail) {
+        setLastResult(e.detail);
+        if (e.detail.message) setStatusMessage(e.detail.message);
+      }
+    };
+    window.addEventListener('pipeline-done', handleDone);
+    return () => {
+      stopPolling();
+      window.removeEventListener('pipeline-done', handleDone);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isRunning) {
+      if (!pollRef.current) {
+        pollRef.current = setInterval(checkStatus, 3000);
+      }
+    } else {
+      stopPolling();
+    }
+    return () => stopPolling();
+  }, [isRunning]);
+
+  const startPipeline = async (days = 7) => {
+    setIsRunning(true);
+    setProgress(5);
+    setStatusMessage('Starting pipeline...');
+    try {
+      const res = await api.post('/api/run-pipeline', { days });
+      checkStatus();
+      return res;
+    } catch (err) {
+      setIsRunning(false);
+      setProgress(0);
+      stopPolling();
+      throw err;
+    }
+  };
+
+  const cancelPipeline = async () => {
+    try {
+      const res = await api.post('/api/pipeline-reset', {});
+      setIsRunning(false);
+      setProgress(0);
+      setStatusMessage('Pipeline cancelled.');
+      stopPolling();
+      return res;
+    } catch (err) {
+      stopPolling();
+      setIsRunning(false);
+      throw err;
+    }
+  };
+
+  const status = {
+    running: isRunning,
+    message: statusMessage,
+    progress,
+    scraper_results: lastResult?.scraper_results
+  };
+
+  return {
+    isRunning,
+    statusMessage,
+    progress,
+    lastResult,
+    status,
+    startPipeline,
+    cancelPipeline,
+    checkStatus
+  };
+}
+
 function safeUrl(u){if(!u)return '#';try{const p=new URL(u,window.location.origin);return['http:','https:'].includes(p.protocol)?u:'#';}catch(e){return '#';}}
 function fl(s){if(!s)return[];if(Array.isArray(s))return s;if(typeof s==='object')return Object.values(s).flat();return[]}
 function sc(s){return s>=55?'#16a34a':s>=35?'#d97706':'#dc2626'}
@@ -1956,14 +2077,24 @@ function Hero({onStart}){
   );
 }
 
-function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
+function ResumeTab({profile,setProfile,showToast,onGoToJobs,pipeline}){
   const [drag,setDrag]=useState(false);
   const [uploading,setUploading]=useState(false);
   const fileRef=useRef();
   const skills=fl(profile?.skills);
 
-  const [pipelineRunning,setPipelineRunning]=useState(false);
-  const [pipelineDone,setPipelineDone]=useState(false);
+  const localPipe = usePipeline({
+    onDone: (s) => onGoToJobs && onGoToJobs('done', s.message)
+  });
+  const activePipe = pipeline || localPipe;
+  const { isRunning: pipelineRunning, startPipeline } = activePipe;
+  const [pipelineDone, setPipelineDone] = useState(false);
+
+  useEffect(() => {
+    const onDone = () => setPipelineDone(true);
+    window.addEventListener('pipeline-done', onDone);
+    return () => window.removeEventListener('pipeline-done', onDone);
+  }, []);
 
   async function handleFile(file){
     if(!file||!['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/msword'].includes(file.type)&&!file.name.match(/\.(pdf|docx|doc)$/i)){showToast('PDF only','error');return;}
@@ -1982,30 +2113,11 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
 
   async function findMyJobs(){
     if(!profile){showToast('Upload your resume first','error');return;}
-    setPipelineRunning(true);
     try {
-      const r=await api.post('/api/run-pipeline',{days:7});
+      await startPipeline(7);
       showToast('Searching jobs for you...','info');
       onGoToJobs&&onGoToJobs('running');
-      // poll status
-      const iv=setInterval(async()=>{
-        try {
-          const s=await api.get('/api/pipeline-status');
-          if(s&&!s.running){
-            clearInterval(iv);
-            setPipelineRunning(false);
-            setPipelineDone(true);
-            window.dispatchEvent(new CustomEvent('pipeline-done'));
-            onGoToJobs&&onGoToJobs('done',s.message);
-          }
-        } catch(e) {
-          clearInterval(iv);
-          setPipelineRunning(false);
-          showToast(e.message || 'Could not reach server', 'error');
-        }
-      },1500);
     } catch(err) {
-      setPipelineRunning(false);
       showToast(err.message || 'Could not reach server', 'error');
     }
   }
@@ -2158,7 +2270,7 @@ const CAT_TABS=[
   {id:'govt',label:'Govt Internships',dot:'#d97706'},
 ];
 
-function JobsTab({showToast,mode}){
+function JobsTab({showToast,mode,pipeline}){
   const [jobs,setJobs]=useState([]);
   const [showEmailBar,setShowEmailBar]=useState(false);
   const [barEmail,setBarEmail]=useState('');
@@ -2169,8 +2281,9 @@ function JobsTab({showToast,mode}){
   const [minScore,setMinScore]=useState(0);
   const [source,setSource]=useState('');
   const [jobType,setJobType]=useState('all');
-  const [pipelineActive,setPipelineActive]=useState(false);
-  const [pipelineMsg,setPipelineMsg]=useState('');
+  const pipe = pipeline || usePipeline();
+  const pipelineActive = pipe.isRunning;
+  const pipelineMsg = pipe.statusMessage;
   const [days,setDays]=useState(()=>Number(localStorage.getItem('jobsearchy_search_days')||7));
   const [pitchJob,setPitchJob]=useState(null);
   const [fitJob,setFitJob]=useState(null);
@@ -2185,21 +2298,10 @@ function JobsTab({showToast,mode}){
 
   useEffect(()=>{loadJobs();},[mode,minScore,source,jobType,days]);
   useEffect(()=>{
-    const h=()=>{loadJobs();setPipelineActive(false);setPipelineMsg('');};
+    const h=()=>{loadJobs();};
     window.addEventListener('pipeline-done',h);
     return()=>window.removeEventListener('pipeline-done',h);
   },[jobType]);
-  useEffect(()=>{
-    let iv=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s){
-        setPipelineActive(!!s.running);
-        if(s.running) setPipelineMsg(s.message||'');
-        else setPipelineMsg('');
-      }
-    },2000);
-    return()=>clearInterval(iv);
-  },[]);
 
   async function loadJobs(overrideDays){
     setLoading(true);
@@ -3284,8 +3386,11 @@ function SkillFlashCards({skills,visible,onDismiss}){
   );
 }
 
-function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
-  const [status,setStatus]=useState({running:false,message:'',progress:0});
+function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
+  const localPipe = usePipeline();
+  const pipe = pipeline || localPipe;
+  const { isRunning, statusMessage, progress, status, startPipeline, cancelPipeline } = pipe;
+
   const funRef=useRef();
   const [email,setEmail]=useState(profile?.email||'');
   const [sending,setSending]=useState(false);
@@ -3303,25 +3408,9 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
     window.addEventListener('days-changed',h);
     return()=>window.removeEventListener('days-changed',h);
   },[days]);
-  const ivRef=useRef();
+
   const chips=[1,5,10,15,20,30];
   const profileSkills=profile?.skills?.technical||[];
-
-  useEffect(()=>{
-    // Always-on poll — catches pipelines started from ANY button (ResumeTab or PipelinePanel)
-    const poll=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s&&!s.error) setStatus(s);
-    },1500);
-    // Listen for pipeline-done from any source
-    const onDone=()=>{
-      clearInterval(ivRef.current);clearInterval(funRef.current);
-      setFunMsg('Done! Jobs are ready.');
-      setTimeout(()=>setFunMsg(''),3000);
-    };
-    window.addEventListener('pipeline-done',onDone);
-    return()=>{clearInterval(poll);window.removeEventListener('pipeline-done',onDone);};
-  },[]);
 
   function pct(){return Math.round(((days-1)/29)*100)+'%'}
 
@@ -3339,36 +3428,39 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
     'Matching skills to jobs...',
   ];
 
+  useEffect(()=>{
+    const onDone=()=>{
+      if(funRef.current) clearInterval(funRef.current);
+      setFunMsg('Done! Jobs are ready.');
+      setTimeout(()=>setFunMsg(''),3000);
+    };
+    window.addEventListener('pipeline-done',onDone);
+    return()=>{
+      if(funRef.current) clearInterval(funRef.current);
+      window.removeEventListener('pipeline-done',onDone);
+    };
+  },[]);
+
   async function run(){
     try {
-      const r=await api.post('/api/run-pipeline',{days});
+      await startPipeline(days);
       showToast('Pipeline started','info');
-      // Rotate fun messages every 2.5s
       let mi=0;setFunMsg(funMsgs[0]);
+      if(funRef.current) clearInterval(funRef.current);
       funRef.current=setInterval(()=>{mi=(mi+1)%funMsgs.length;setFunMsg(funMsgs[mi]);},2500);
-      ivRef.current=setInterval(async()=>{
-        try {
-          const s=await api.get('/api/pipeline-status');
-          if(s&&!s.error){
-            setStatus(s);
-            if(!s.running){
-              clearInterval(ivRef.current);
-              clearInterval(funRef.current);
-              setFunMsg('Done! Jobs are ready.');
-              setTimeout(()=>{setFunMsg('');setStatus(st=>({...st,progress:0}));},3000);
-              showToast(s.message,'success');
-              window.dispatchEvent(new CustomEvent('pipeline-done'));
-            }
-          }
-        } catch(e) {
-          clearInterval(ivRef.current);
-          clearInterval(funRef.current);
-          setFunMsg('');
-          showToast(e.message || 'Could not reach server', 'error');
-        }
-      },1500);
     } catch(err) {
       showToast(err.message || 'Could not reach server', 'error');
+    }
+  }
+
+  async function handleReset(){
+    try {
+      await cancelPipeline();
+      if(funRef.current) clearInterval(funRef.current);
+      setFunMsg('');
+      showToast('Pipeline reset','info');
+    } catch(err) {
+      showToast(err.message || 'Reset failed', 'error');
     }
   }
 
@@ -3419,14 +3511,7 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
             {status.running?<><span className="spinner"/>Running…</>:(<><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{display:"inline-block",verticalAlign:"-1px",marginRight:6}}><path d="M8 5v14l11-7z"/></svg>Run Pipeline</>)}
           </button>
           {status.running&&(
-            <button onClick={async()=>{
-              await api.post('/api/pipeline-reset',{});
-              setStatus({running:false,message:'Reset.',progress:0});
-              clearInterval(ivRef.current);
-              clearInterval(funRef.current);
-              setFunMsg('');
-              showToast('Pipeline reset','info');
-            }} style={{
+            <button onClick={handleReset} style={{
               padding:'0 12px',background:'#fef2f2',color:'#b91c1c',
               border:'1.5px solid #fca5a5',borderRadius:10,
               fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'Inter',
@@ -3662,11 +3747,19 @@ function App(){
   const [profile,setProfile]=useState(null);
   const [toast,setToast]=useState(null);
   const [showEmailPopup,setShowEmailPopup]=useState(false);
-  const [appPipelineRunning,setAppPipelineRunning]=useState(false);
   const [popupEmail,setPopupEmail]=useState('');
   const [popupSent,setPopupSent]=useState(false);
   const [popupSending,setPopupSending]=useState(false);
   const [showFlashCards,setShowFlashCards]=useState(false);
+
+  const pipeline = usePipeline({
+    onDone: (s) => {
+      setShowFlashCards(false);
+      setTab('top');
+      setTimeout(() => setShowEmailPopup(true), 1500);
+      showToast(s.message || 'Pipeline finished!', 'success');
+    }
+  });
 
   const [theme,setThemeState]=useState(()=>{
     try{
@@ -3691,15 +3784,10 @@ function App(){
   const showToast=(msg,type='info')=>setToast({msg,type,id:Date.now()});
   window.showToast = showToast;
 
-  // Don't auto-load last person's profile — privacy
   useEffect(()=>{
-    api.get('/api/pipeline-status').catch(()=>{});
-    // Listen for pipeline done from PipelinePanel too
-    const h=()=>{setTimeout(()=>setShowEmailPopup(true),1500);};
-    window.addEventListener('pipeline-done',h);
     const hf=()=>setShowFlashCards(true);
     window.addEventListener('open-flashcards',hf);
-    return()=>{window.removeEventListener('pipeline-done',h);window.removeEventListener('open-flashcards',hf);};
+    return()=>window.removeEventListener('open-flashcards',hf);
   },[]);
 
   const navItems=[
@@ -3820,7 +3908,7 @@ function App(){
         </div>
         <div className="main">
           <div className="pg">
-            {tab==='resume'&&<ResumeTab profile={profile} setProfile={setProfile} showToast={showToast}
+            {tab==='resume'&&<ResumeTab profile={profile} setProfile={setProfile} showToast={showToast} pipeline={pipeline}
               onGoToJobs={(state,msg)=>{
                 if(state==="running"){setTab("all");setTimeout(()=>setShowFlashCards(true),800);}
                 if(state==="done"){
@@ -3831,9 +3919,9 @@ function App(){
                 }
               }}
             />}
-            {tab==='all'&&<JobsTab showToast={showToast} mode="all"/>}
-            {tab==='top'&&<JobsTab showToast={showToast} mode="top"/>}
-            {tab==='saved'&&<JobsTab showToast={showToast} mode="saved"/>}
+            {tab==='all'&&<JobsTab showToast={showToast} mode="all" pipeline={pipeline}/>}
+            {tab==='top'&&<JobsTab showToast={showToast} mode="top" pipeline={pipeline}/>}
+            {tab==='saved'&&<JobsTab showToast={showToast} mode="saved" pipeline={pipeline}/>}
             {tab==='analytics'&&<AnalyticsTab/>}
             {tab==='tracker'&&<AppTrackerTab showToast={showToast}/>}
             {tab==='career'&&<CareerGPSTab profile={profile}/>}
@@ -3844,37 +3932,19 @@ function App(){
         </div>
         {showPanel&&<PipelinePanel showToast={showToast}
               profile={profile}
+              pipeline={pipeline}
               onFindJobs={profile?async()=>{
-                setAppPipelineRunning(true);
                 setTab("all");
                 setTimeout(()=>setShowFlashCards(true),800);
                 try {
-                  const r=await api.post('/api/run-pipeline',{days:7});
+                  await pipeline.startPipeline(7);
                   showToast('Searching jobs...','info');
-                  const iv=setInterval(async()=>{
-                    try {
-                      const s=await api.get('/api/pipeline-status');
-                      if(s&&!s.running){
-                        clearInterval(iv);setAppPipelineRunning(false);setTab("top");
-                        setShowFlashCards(false);
-                        window.dispatchEvent(new CustomEvent('pipeline-done'));
-                        showToast(s.message,'success');
-                        setTimeout(()=>setShowEmailPopup(true),1500);
-                      }
-                    } catch(e) {
-                      clearInterval(iv);
-                      setAppPipelineRunning(false);
-                      setShowFlashCards(false);
-                      showToast(e.message || 'Could not reach server', 'error');
-                    }
-                  },1500);
                 } catch(err) {
-                  setAppPipelineRunning(false);
                   setShowFlashCards(false);
                   showToast(err.message || 'Could not reach server', 'error');
                 }
               }:null}
-              findRunning={appPipelineRunning}
+              findRunning={pipeline.isRunning}
             />}
       </div>
       {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} onClose={()=>setToast(null)}/>}

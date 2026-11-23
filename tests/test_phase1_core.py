@@ -781,6 +781,28 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("showToast(err.message || 'Could not reach server', 'error')", html)
         self.assertIn("showToast(err.message || 'Upload failed', 'error')", html)
 
+    def test_pipeline_polling_hook_f2(self):
+        # F2: usePipeline hook must manage isRunning, statusMessage, progress, startPipeline, cancelPipeline, with single 3s poll and cleanup
+        with open("static/index.html", "r", encoding="utf-8") as f:
+            html = f.read()
+
+        # 1. Custom hook definition
+        self.assertIn("function usePipeline(options = {})", html)
+        self.assertIn("isRunning", html)
+        self.assertIn("statusMessage", html)
+        self.assertIn("progress", html)
+        self.assertIn("startPipeline", html)
+        self.assertIn("cancelPipeline", html)
+
+        # 2. Polling interval is 3000ms while running and stopped on cleanup
+        self.assertIn("pollRef.current = setInterval(checkStatus, 3000);", html)
+        self.assertIn("stopPolling()", html)
+        self.assertIn("clearInterval(pollRef.current)", html)
+
+        # 3. Old manual duplicate 1500ms intervals removed from ResumeTab & PipelinePanel
+        self.assertNotIn("const iv=setInterval(async()=>{\n        try {\n          const s=await api.get('/api/pipeline-status');\n          if(s&&!s.running)", html)
+        self.assertNotIn("setInterval(async()=>{\n      const s=await api.get('/api/pipeline-status');\n      if(s&&!s.error) setStatus(s);\n    },1500)", html)
+
 
 if __name__ == "__main__":
     unittest.main()
