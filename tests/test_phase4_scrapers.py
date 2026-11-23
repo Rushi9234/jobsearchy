@@ -52,6 +52,28 @@ class TestPhase4Scrapers(unittest.TestCase):
         self.assertTrue(Path(root).exists())
         self.assertTrue((Path(root) / "web_portal.py").exists())
 
+    def test_devfolio_id_deterministic_across_process_seeds(self):
+        # B4: Devfolio IDs must be deterministic across different Python processes/PYTHONHASHSEED
+        import subprocess
+        import os
+        import hashlib
+        code = "from scrapers.devfolio_scraper import _generate_devfolio_id; print(_generate_devfolio_id('Web3 Hackathon', 'https://devfolio.co/hackathons/web3-hackathon'))"
+        env1 = dict(os.environ, PYTHONHASHSEED="42")
+        env2 = dict(os.environ, PYTHONHASHSEED="9999")
+        out1 = subprocess.check_output([sys.executable, "-c", code], env=env1).decode().strip()
+        out2 = subprocess.check_output([sys.executable, "-c", code], env=env2).decode().strip()
+        self.assertEqual(out1, out2)
+        self.assertTrue(out1.startswith("devfolio_"))
+
+        # Also test title-only fallback without URL slug
+        code2 = "from scrapers.devfolio_scraper import _generate_devfolio_id; print(_generate_devfolio_id('Web3 Hackathon'))"
+        out3 = subprocess.check_output([sys.executable, "-c", code2], env=env1).decode().strip()
+        out4 = subprocess.check_output([sys.executable, "-c", code2], env=env2).decode().strip()
+        self.assertEqual(out3, out4)
+        expected_hash = "devfolio_" + hashlib.sha1("web3 hackathon".encode()).hexdigest()[:12]
+        self.assertEqual(out3, expected_hash)
+
 
 if __name__ == "__main__":
     unittest.main()
+
