@@ -185,5 +185,48 @@ class TestSecurityS5(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
 
 
+class TestSecurityS6(unittest.TestCase):
+
+    def setUp(self):
+        self.client = app.test_client()
+        os.environ["ADMIN_TOKEN"] = "test-secret-token-12345"
+
+    def tearDown(self):
+        os.environ.pop("ADMIN_TOKEN", None)
+
+    def test_upload_file_exceeding_max_content_length_returns_413_json(self):
+        import io
+        # 6MB file
+        large_data = b"a" * (6 * 1024 * 1024)
+        file_obj = (io.BytesIO(large_data), "huge.pdf")
+        res = self.client.post(
+            "/api/upload-resume",
+            data={"resume": file_obj},
+            content_type="multipart/form-data",
+            headers={"X-Admin-Token": "test-secret-token-12345"}
+        )
+        self.assertEqual(res.status_code, 413)
+        data = res.get_json()
+        self.assertEqual(data.get("ok"), False)
+        self.assertIn("file too large", data.get("error", ""))
+
+    def test_upload_fake_pdf_fails_magic_bytes(self):
+        import io
+        # Text file masquerading as .pdf
+        fake_data = b"Plain text without PDF magic bytes"
+        file_obj = (io.BytesIO(fake_data), "fake.pdf")
+        res = self.client.post(
+            "/api/upload-resume",
+            data={"resume": file_obj},
+            content_type="multipart/form-data",
+            headers={"X-Admin-Token": "test-secret-token-12345"}
+        )
+        self.assertEqual(res.status_code, 400)
+        data = res.get_json()
+        self.assertEqual(data.get("ok"), False)
+        self.assertIn("not a valid PDF", data.get("error", ""))
+
+
+
 
 

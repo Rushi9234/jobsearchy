@@ -75,6 +75,13 @@ scrape_open_jobs   = _safe_import('scrape_open_jobs',   'scrapers.open_jobs_scra
 from notifiers.email_notifier import send_daily_digest
 
 app = Flask(__name__, static_folder="static", template_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # S6: 5MB maximum file upload
+
+
+@app.errorhandler(413)
+def request_entity_too_large(error):
+    return jsonify({"ok": False, "error": "file too large (max 5MB)"}), 413
+
 
 UPLOAD_FOLDER = "uploads"
 ALLOWED_EXTENSIONS = {"pdf", "docx", "doc"}
@@ -252,10 +259,16 @@ def upload_resume():
     and don't get killed by gunicorn's 30s timeout or Render's 512MB RAM cap.
     """
     if "resume" not in request.files:
-        return jsonify({"error": "No file provided"}), 400
+        return jsonify({"ok": False, "error": "No file provided"}), 400
     file = request.files["resume"]
     if file.filename == "" or not allowed_file(file.filename):
-        return jsonify({"error": "PDF files only"}), 400
+        return jsonify({"ok": False, "error": "PDF files only"}), 400
+
+    # S6: Inspect magic bytes — reject unless starting with %PDF
+    header = file.read(4)
+    file.seek(0)
+    if header != b"%PDF":
+        return jsonify({"ok": False, "error": "not a valid PDF"}), 400
 
     filename = secure_filename(file.filename)
     filepath = os.path.join(UPLOAD_FOLDER, filename)

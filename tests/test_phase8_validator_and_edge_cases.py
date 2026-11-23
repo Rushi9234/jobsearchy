@@ -132,8 +132,8 @@ class TestPhase8ValidatorAndEdgeCases:
 
     def test_upload_api_rejects_invalid_file(self):
         client = web_portal.app.test_client()
-        # Uploading non-resume text
-        invalid_file = (io.BytesIO(b"Risk Entirely.\nbelow uses free tiers only\nnot a resume"), "notes.pdf")
+        # Uploading valid PDF magic bytes but non-resume grocery/notes content
+        invalid_file = (io.BytesIO(b"%PDF-1.4\nRisk Entirely.\nbelow uses free tiers only\nnot a resume"), "notes.pdf")
         with patch.dict(os.environ, {"ADMIN_TOKEN": "test-token"}):
             r = client.post(
                 "/api/upload-resume",
