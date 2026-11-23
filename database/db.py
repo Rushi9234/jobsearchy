@@ -171,7 +171,47 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("ALTER TABLE seen_jobs ADD COLUMN filter_version INTEGER DEFAULT 1")
         except Exception:
             pass
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN job_class TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_class ON jobs(job_class)")
+        except Exception:
+            pass
     logger.info("Database initialized at %s", DB_PATH)
+
+
+def safe_int(value: Any, default: int = 15, lo: Optional[int] = 1, hi: Optional[int] = 100) -> int:
+    """
+    Safely converts value to int bounded within [lo, hi].
+    Raises ValueError if value is provided but cannot be converted to int.
+    """
+    if value is None or value == "":
+        return default
+    try:
+        val = int(value)
+        if lo is not None and val < lo:
+            return lo
+        if hi is not None and val > hi:
+            return hi
+        return val
+    except (ValueError, TypeError):
+        raise ValueError(f"Invalid integer: {value}")
+
+
+def get_job_by_id(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) -> Optional[dict]:
+    """
+    Indexed lookup of a single job by its integer primary key (id) or string job_id.
+    Prevents full-table scans.
+    """
+    with get_conn(db_path) as conn:
+        if isinstance(job_id_or_pk, int) or (isinstance(job_id_or_pk, str) and job_id_or_pk.isdigit()):
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id_or_pk),)).fetchone()
+            if row:
+                return dict(row)
+        row = conn.execute("SELECT * FROM jobs WHERE job_id = ? LIMIT 1", (str(job_id_or_pk),)).fetchone()
+        return dict(row) if row else None
 
 
 FILTER_VERSION = 1

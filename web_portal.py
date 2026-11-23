@@ -35,7 +35,8 @@ from utils.joby_copilot import generate_joby_reply
 from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
     toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
-    get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry
+    get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
+    get_job_by_id, safe_int
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
 from scrapers.company_scraper import scrape_linkedin
@@ -186,17 +187,18 @@ def _rescore_all_jobs(profile: dict):
                 rescore_status = {"running": False, "done": 0, "total": 0, "message": "No jobs to rescore"}
                 return 0
 
-            offset = 0
+            last_id = 0
             rescored_count = 0
-            while offset < total:
+            while True:
                 cur.execute(
-                    "SELECT id, title, company, description, tags FROM jobs LIMIT ? OFFSET ?",
-                    (BATCH_SIZE, offset),
+                    "SELECT id, title, company, description, tags FROM jobs WHERE id > ? ORDER BY id ASC LIMIT 200",
+                    (last_id,),
                 )
                 rows = cur.fetchall()
                 if not rows:
                     break
 
+                last_id = rows[-1][0]
                 job_list = []
                 for jid, title, company, desc, tags in rows:
                     try:
@@ -212,15 +214,11 @@ def _rescore_all_jobs(profile: dict):
                     })
 
                 scored = batch_score(profile, job_list)
-                for job in scored:
-                    cur.execute(
-                        "UPDATE jobs SET match_score=? WHERE id=?",
-                        (job.get("match_score", 0), job["id"]),
-                    )
+                update_rows = [(job.get("match_score", 0), job["id"]) for job in scored]
+                cur.executemany("UPDATE jobs SET match_score=? WHERE id=?", update_rows)
                 conn.commit()
 
                 rescored_count += len(scored)
-                offset += BATCH_SIZE
                 rescore_status = {
                     "running": True,
                     "done": rescored_count,
@@ -832,7 +830,28 @@ def classify_job(j: dict) -> str:
 # ── Jobs API ──────────────────────────────────────────────────────────────────
 @app.route("/api/jobs", methods=["GET"])
 def get_jobs():
-    limit        = request.args.get("limit",        100, type=int)
+    limit_param = request.args.get("limit")
+    if limit_param is not None:
+        try:
+            limit = safe_int(limit_param, default=50, lo=1, hi=100)
+        except ValueError:
+            return jsonify({"error": "invalid limit"}), 400
+    else:
+        limit = 50
+
+    offset_param = request.args.get("offset")
+    if offset_param is not None:
+        try:
+            offset = safe_int(offset_param, default=0, lo=0, hi=100000)
+        except ValueError:
+            return jsonify({"error": "invalid offset"}), 400
+    else:
+        offset = 0
+
+    sort_param = request.args.get("sort", "score")
+    if sort_param not in ("score", "date"):
+        return jsonify({"error": "invalid sort"}), 400
+
     min_score    = request.args.get("min_score",    0,   type=int)
     source       = request.args.get("source",       "")
     search       = request.args.get("search",       "")
@@ -908,6 +927,13 @@ def get_jobs():
     if min_cov > 0:
         jobs = [j for j in jobs if j.get("coverage_pct", 0) >= min_cov]
 
+    if sort_param == "date":
+        jobs.sort(key=lambda x: str(x.get("posted_at") or x.get("scraped_at", "")), reverse=True)
+    else:
+        jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+
+    if offset > 0:
+        jobs = jobs[offset:]
     if limit and len(jobs) > limit:
         jobs = jobs[:limit]
 
@@ -924,11 +950,9 @@ def get_job_coverage(job_id):
         profile.get("summary", {}).get("all_skills")
         or flatten_skills(profile.get("skills", []))
     )
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if not row:
-            return jsonify({"error": "Job not found"}), 404
-        job = dict(row)
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
     return jsonify(coverage_score(profile_skills, job))
 
 
@@ -940,11 +964,9 @@ def job_fit_breakdown(job_id):
         profile.get("summary", {}).get("all_skills")
         or flatten_skills(profile.get("skills", []))
     )
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE id=? OR job_id=?", (job_id, str(job_id))).fetchone()
-        if not row:
-            return jsonify({"error": "Job not found"}), 404
-        job = dict(row)
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
 
     cov = coverage_score(profile_skills, job)
     explanation = matcher_explain(profile, job)
@@ -1134,9 +1156,10 @@ def get_saved():
 
 @app.route("/api/jobs/<int:job_id>/save", methods=["POST"])
 def save_job(job_id):
-    with get_conn() as conn:
-        row = conn.execute("SELECT is_saved FROM jobs WHERE id=?", (job_id,)).fetchone()
-        currently_saved = bool(row["is_saved"]) if row else False
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    currently_saved = bool(job.get("is_saved", 0))
     toggle_saved(job_id, not currently_saved)
     return jsonify({"success": True, "saved": not currently_saved})
 
@@ -1344,7 +1367,10 @@ def flashcards_for_profile():
     with open("profile.json") as f:
         profile = json.load(f)
     skills = flatten_skills(profile.get("skills", []))
-    limit = int(request.args.get("limit", 15))
+    try:
+        limit = safe_int(request.args.get("limit"), default=15, lo=1, hi=100)
+    except ValueError:
+        limit = 15
     skills = skills[:limit]
 
     cards = []
@@ -1367,8 +1393,7 @@ def explain_job_score(job_id):
     with open("profile.json") as f:
         profile = json.load(f)
 
-    jobs = get_all_jobs(limit=100000)
-    job = next((j for j in jobs if j.get("id") == job_id), None)
+    job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
 

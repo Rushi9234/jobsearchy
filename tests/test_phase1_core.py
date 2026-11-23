@@ -363,6 +363,45 @@ class TestPhase1Core(unittest.TestCase):
         self.assertEqual(len(unseen_v2), 1, "Job under older filter_version must be returned for re-evaluation")
         self.assertEqual(unseen_v2[0]["job_id"], "test_d7_rej_01")
 
+    def test_pagination_and_indexed_lookup_d8(self):
+        # D8: /api/jobs?limit=abc returns 400 and get_job_by_id retrieves by id or job_id
+        from web_portal import app
+        from database.db import init_db, insert_job, get_job_by_id, get_conn
+        init_db()
+
+        test_job = {
+            "job_id": "test_d8_job_01",
+            "source": "internshala",
+            "title": "Backend Engineer",
+            "company": "Fast Corp",
+            "url": "https://example.com/job/fast",
+            "match_score": 90.0,
+        }
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id = 'test_d8_job_01'")
+
+        insert_job(test_job)
+        job_by_jid = get_job_by_id("test_d8_job_01")
+        self.assertIsNotNone(job_by_jid)
+        self.assertEqual(job_by_jid["title"], "Backend Engineer")
+
+        # Test lookup by integer id
+        pk = job_by_jid["id"]
+        job_by_pk = get_job_by_id(pk)
+        self.assertIsNotNone(job_by_pk)
+        self.assertEqual(job_by_pk["job_id"], "test_d8_job_01")
+
+        # Test Flask test client on /api/jobs with invalid limit
+        client = app.test_client()
+        resp_invalid = client.get("/api/jobs?limit=abc")
+        self.assertEqual(resp_invalid.status_code, 400)
+        self.assertIn("invalid limit", resp_invalid.get_json().get("error", ""))
+
+        # Test valid pagination limit
+        resp_valid = client.get("/api/jobs?limit=5&offset=0")
+        self.assertEqual(resp_valid.status_code, 200)
+        self.assertIsInstance(resp_valid.get_json(), list)
+
 
 if __name__ == "__main__":
     unittest.main()
