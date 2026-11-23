@@ -179,6 +179,42 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_class ON jobs(job_class)")
         except Exception:
             pass
+
+        # Multi-tenant user, profile, and job score schema (D9)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                token       TEXT    UNIQUE NOT NULL,
+                created_at  TEXT    DEFAULT (datetime('now'))
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS profiles (
+                user_id     INTEGER PRIMARY KEY,
+                data_json   TEXT    NOT NULL,
+                updated_at  TEXT    DEFAULT (datetime('now')),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS job_scores (
+                user_id          INTEGER NOT NULL,
+                job_id           TEXT    NOT NULL,
+                score            REAL    DEFAULT 0.0,
+                explanation_json TEXT,
+                updated_at       TEXT    DEFAULT (datetime('now')),
+                PRIMARY KEY (user_id, job_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+        """)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_token ON users(token)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_job_scores_user ON job_scores(user_id, score DESC)")
+        except Exception:
+            pass
     logger.info("Database initialized at %s", DB_PATH)
 
 
@@ -212,6 +248,77 @@ def get_job_by_id(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) 
                 return dict(row)
         row = conn.execute("SELECT * FROM jobs WHERE job_id = ? LIMIT 1", (str(job_id_or_pk),)).fetchone()
         return dict(row) if row else None
+
+
+def get_or_create_user(token: str, db_path: Optional[str] = None) -> dict:
+    """Gets or creates a user account by token."""
+    with get_conn(db_path) as conn:
+        conn.execute("INSERT OR IGNORE INTO users (token) VALUES (?)", (token,))
+        row = conn.execute("SELECT id, token, created_at FROM users WHERE token = ?", (token,)).fetchone()
+        return dict(row)
+
+
+def save_user_profile(user_id: int, profile_data: dict, db_path: Optional[str] = None) -> None:
+    """Saves or updates a user's resume/profile JSON."""
+    data_str = json.dumps(profile_data)
+    with get_conn(db_path) as conn:
+        conn.execute("""
+            INSERT INTO profiles (user_id, data_json, updated_at)
+            VALUES (?, ?, datetime('now'))
+            ON CONFLICT(user_id) DO UPDATE SET
+                data_json = excluded.data_json,
+                updated_at = excluded.updated_at
+        """, (user_id, data_str))
+
+
+def get_user_profile(user_id: int, db_path: Optional[str] = None) -> Optional[dict]:
+    """Retrieves a user's parsed profile JSON."""
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT data_json FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        if row and row[0]:
+            try:
+                return json.loads(row[0])
+            except Exception:
+                return None
+        return None
+
+
+def save_user_job_score(
+    user_id: int,
+    job_id: str,
+    score: float,
+    explanation: Optional[dict] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Saves or updates a user-specific match score and explanation for a job."""
+    exp_str = json.dumps(explanation) if explanation else None
+    with get_conn(db_path) as conn:
+        conn.execute("""
+            INSERT INTO job_scores (user_id, job_id, score, explanation_json, updated_at)
+            VALUES (?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(user_id, job_id) DO UPDATE SET
+                score = excluded.score,
+                explanation_json = excluded.explanation_json,
+                updated_at = excluded.updated_at
+        """, (user_id, str(job_id), score, exp_str))
+
+
+def get_user_job_score(user_id: int, job_id: str, db_path: Optional[str] = None) -> Optional[dict]:
+    """Retrieves a user-specific match score for a job."""
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT user_id, job_id, score, explanation_json FROM job_scores WHERE user_id = ? AND job_id = ?",
+            (user_id, str(job_id)),
+        ).fetchone()
+        if row:
+            res = dict(row)
+            if res.get("explanation_json"):
+                try:
+                    res["explanation"] = json.loads(res["explanation_json"])
+                except Exception:
+                    pass
+            return res
+        return None
 
 
 FILTER_VERSION = 1

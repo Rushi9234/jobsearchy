@@ -402,6 +402,55 @@ class TestPhase1Core(unittest.TestCase):
         self.assertEqual(resp_valid.status_code, 200)
         self.assertIsInstance(resp_valid.get_json(), list)
 
+    def test_multitenant_schema_migration_twice_d9(self):
+        # D9 Step 1: Migration must run cleanly twice, supporting users, profiles, and job_scores
+        from database.db import (
+            init_db, get_or_create_user, save_user_profile, get_user_profile,
+            save_user_job_score, get_user_job_score, get_conn
+        )
+
+        # Run migration twice to verify complete idempotency
+        init_db()
+        init_db()
+
+        # Create two distinct users
+        token_a = "test_user_token_a_123"
+        token_b = "test_user_token_b_456"
+
+        with get_conn() as conn:
+            conn.execute("DELETE FROM users WHERE token IN (?, ?)", (token_a, token_b))
+
+        user_a = get_or_create_user(token_a)
+        user_b = get_or_create_user(token_b)
+
+        self.assertNotEqual(user_a["id"], user_b["id"])
+
+        # Save distinct profiles for user A and user B
+        profile_a = {"name": "User Alpha", "skills": ["python", "fastapi"]}
+        profile_b = {"name": "User Beta", "skills": ["rust", "solidity"]}
+
+        save_user_profile(user_a["id"], profile_a)
+        save_user_profile(user_b["id"], profile_b)
+
+        ret_a = get_user_profile(user_a["id"])
+        ret_b = get_user_profile(user_b["id"])
+
+        self.assertEqual(ret_a["name"], "User Alpha")
+        self.assertEqual(ret_b["name"], "User Beta")
+
+        # Save distinct match scores for the same job across user A and user B
+        shared_job_id = "test_shared_job_d9"
+        save_user_job_score(user_a["id"], shared_job_id, 92.5, explanation={"reason": "Great python match"})
+        save_user_job_score(user_b["id"], shared_job_id, 45.0, explanation={"reason": "Missing rust"})
+
+        score_a = get_user_job_score(user_a["id"], shared_job_id)
+        score_b = get_user_job_score(user_b["id"], shared_job_id)
+
+        self.assertEqual(score_a["score"], 92.5)
+        self.assertEqual(score_b["score"], 45.0)
+        self.assertEqual(score_a["explanation"]["reason"], "Great python match")
+        self.assertEqual(score_b["explanation"]["reason"], "Missing rust")
+
 
 if __name__ == "__main__":
     unittest.main()
