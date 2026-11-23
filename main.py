@@ -198,9 +198,9 @@ def run_pipeline(
 
     # ── Step 7: Persist to DB + mark seen ────────────────────────────────────
     saved_count = insert_jobs(scored_jobs)
-    all_seen_pairs = [(j["job_id"], j["source"]) for j in scored_jobs if j.get("job_id")]
-    all_seen_pairs += [(j["job_id"], j["source"]) for j in rejected if j.get("job_id")]
-    mark_seen_many(all_seen_pairs)
+    all_seen = [(j["job_id"], j["source"], None) for j in scored_jobs if j.get("job_id")]
+    all_seen += [(j["job_id"], j["source"], j.get("reject_reason", "filtered")) for j in rejected if j.get("job_id")]
+    mark_seen_many(all_seen)
 
     logger.info("Saved %d new jobs to DB", saved_count)
 

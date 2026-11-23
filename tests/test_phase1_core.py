@@ -331,6 +331,38 @@ class TestPhase1Core(unittest.TestCase):
             self.assertNotIn("TCS", j.get("company", ""))
             self.assertNotIn("Infosys", j.get("company", ""))
 
+    def test_rejected_jobs_reevaluation_d7(self):
+        # D7: Rejected jobs store reason & filter_version; bumping filter_version re-evaluates them
+        from database.db import init_db, mark_seen, filter_unseen, get_conn
+        init_db()
+
+        test_job = {
+            "job_id": "test_d7_rej_01",
+            "source": "internshala",
+            "title": "Typing work from home",
+            "url": "https://example.com/job/typing",
+        }
+
+        with get_conn() as conn:
+            conn.execute("DELETE FROM seen_jobs WHERE job_id = 'test_d7_rej_01'")
+
+        # Mark seen with reject reason under filter_version=1
+        mark_seen(test_job["job_id"], test_job["source"], reason="spam_pattern:typing", filter_version=1)
+
+        with get_conn() as conn:
+            row = conn.execute("SELECT reason, filter_version FROM seen_jobs WHERE job_id = 'test_d7_rej_01'").fetchone()
+            self.assertEqual(row[0], "spam_pattern:typing")
+            self.assertEqual(row[1], 1)
+
+        # Under version 1, job is filtered out as seen
+        unseen_v1 = filter_unseen([test_job], filter_version=1)
+        self.assertEqual(len(unseen_v1), 0, "Job under current filter_version should be seen")
+
+        # When filter_version changes to 2 (e.g. user adjusted filter), job is treated as unseen for re-evaluation
+        unseen_v2 = filter_unseen([test_job], filter_version=2)
+        self.assertEqual(len(unseen_v2), 1, "Job under older filter_version must be returned for re-evaluation")
+        self.assertEqual(unseen_v2[0]["job_id"], "test_d7_rej_01")
+
 
 if __name__ == "__main__":
     unittest.main()

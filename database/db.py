@@ -163,7 +163,18 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_fingerprint ON jobs(fingerprint)")
         except Exception:
             pass
+        try:
+            conn.execute("ALTER TABLE seen_jobs ADD COLUMN reason TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE seen_jobs ADD COLUMN filter_version INTEGER DEFAULT 1")
+        except Exception:
+            pass
     logger.info("Database initialized at %s", DB_PATH)
+
+
+FILTER_VERSION = 1
 
 
 def is_seen(job_id: str, source: str, db_path: Optional[str] = None) -> bool:
@@ -174,31 +185,74 @@ def is_seen(job_id: str, source: str, db_path: Optional[str] = None) -> bool:
         return row is not None
 
 
-def mark_seen(job_id: str, source: str, db_path: Optional[str] = None) -> None:
+def mark_seen(
+    job_id: str,
+    source: str,
+    reason: Optional[str] = None,
+    filter_version: int = FILTER_VERSION,
+    db_path: Optional[str] = None,
+) -> None:
     with get_conn(db_path) as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO seen_jobs (job_id, source) VALUES (?,?)",
-            (job_id, source),
-        )
+        conn.execute("""
+            INSERT INTO seen_jobs (job_id, source, reason, filter_version)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(job_id, source) DO UPDATE SET
+                reason = excluded.reason,
+                filter_version = excluded.filter_version,
+                seen_at = datetime('now')
+        """, (str(job_id), str(source), reason, int(filter_version)))
 
 
-def mark_seen_many(pairs: list[tuple[str, str]], db_path: Optional[str] = None) -> None:
-    """Batch-marks multiple (job_id, source) tuples as seen in a single connection."""
+def mark_seen_many(
+    pairs: list,
+    db_path: Optional[str] = None,
+    filter_version: int = FILTER_VERSION,
+) -> None:
+    """Batch-marks multiple items in seen_jobs with reason and filter_version in a single connection."""
     if not pairs:
         return
-    clean_pairs = [(str(p[0]), str(p[1])) for p in pairs if p and p[0] and p[1]]
-    if not clean_pairs:
+    rows = []
+    for p in pairs:
+        if not p:
+            continue
+        if isinstance(p, dict):
+            jid = str(p.get("job_id") or p.get("id", ""))
+            src = str(p.get("source", ""))
+            reason = p.get("reject_reason") or p.get("reason")
+            f_ver = p.get("filter_version", filter_version)
+        elif len(p) >= 4:
+            jid, src, reason, f_ver = p[0], p[1], p[2], p[3]
+        elif len(p) == 3:
+            jid, src, reason = p[0], p[1], p[2]
+            f_ver = filter_version
+        else:
+            jid, src = p[0], p[1]
+            reason, f_ver = None, filter_version
+        if jid and src:
+            rows.append((str(jid), str(src), reason, int(f_ver)))
+
+    if not rows:
         return
+
     with get_conn(db_path) as conn:
-        conn.executemany(
-            "INSERT OR IGNORE INTO seen_jobs (job_id, source) VALUES (?, ?)",
-            clean_pairs
-        )
+        conn.executemany("""
+            INSERT INTO seen_jobs (job_id, source, reason, filter_version)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(job_id, source) DO UPDATE SET
+                reason = excluded.reason,
+                filter_version = excluded.filter_version,
+                seen_at = datetime('now')
+        """, rows)
 
 
-def filter_unseen(jobs: list[dict], db_path: Optional[str] = None) -> list[dict]:
+def filter_unseen(
+    jobs: list[dict],
+    filter_version: int = FILTER_VERSION,
+    db_path: Optional[str] = None,
+) -> list[dict]:
     """
     Filters a list of job dicts in batches, returning only those not yet in seen_jobs.
+    Treats rows with an older filter_version (< filter_version) as unseen so they can be re-evaluated.
     Executes in a single database connection using chunked queries to avoid N+1 roundtrips.
     """
     if not jobs:
@@ -218,8 +272,11 @@ def filter_unseen(jobs: list[dict], db_path: Optional[str] = None) -> list[dict]
         for i in range(0, len(pairs), chunk_size):
             chunk = pairs[i:i + chunk_size]
             clause = " OR ".join(["(job_id=? AND source=?)"] * len(chunk))
-            params = [item for pair in chunk for item in pair]
-            rows = conn.execute(f"SELECT job_id, source FROM seen_jobs WHERE {clause}", params).fetchall()
+            params = [filter_version] + [item for pair in chunk for item in pair]
+            rows = conn.execute(
+                f"SELECT job_id, source FROM seen_jobs WHERE filter_version >= ? AND ({clause})",
+                params
+            ).fetchall()
             for r in rows:
                 seen_set.add((str(r[0]), str(r[1])))
 
