@@ -56,17 +56,9 @@ from notifiers.email_notifier import send_daily_digest as email_digest
 
 
 # ── Config ─────────────────────────────────────────────────────────────────────
-SCRAPE_KEYWORDS = [
-    # Core data/ML
-    "python", "machine learning", "data science", "data analyst",
-    "data analytics", "nlp", "deep learning",
-    # Research/Quant (Rushikesh's profile)
-    "econometrics", "quantitative research", "statistical analysis",
-    "business analytics", "research analyst", "data research",
-    "xgboost", "predictive modeling", "statistical modeling",
-    # Web/Backend (for broader coverage)
-    "flask", "django", "react", "backend", "api",
-]
+from utils.keywords import build_keywords, DEFAULT_BASE_KEYWORDS
+
+SCRAPE_KEYWORDS = DEFAULT_BASE_KEYWORDS
 MIN_SCORE_FOR_ALERT    = 30.0   # Send real-time alert above this score
 MIN_SCORE_FOR_DIGEST   = 20.0   # Include in daily digest above this
 PAGES_PER_KEYWORD      = 1      # Internshala pages per keyword
@@ -75,42 +67,10 @@ FETCH_FULL_DESCRIPTION = False  # True = slower but better scoring
 
 def get_active_keywords(profile: dict = None, base_keywords: list = None) -> list:
     """
-    Dynamically generates scraper search keywords by combining:
-    1. Candidate's domain recommended keywords (e.g. from cross-disciplinary transition tracks)
-    2. Candidate's verified profile skills (e.g. AWS, Power BI, Python, Cybersecurity, AutoCAD, Docker)
-    3. Essential base keywords as foundational fallback
-    Deduplicates and returns the top 20 most impactful keywords.
+    Dynamically generates scraper search keywords by combining candidate skills
+    and domain recommendations via utils.keywords.build_keywords.
     """
-    if base_keywords is None:
-        base_keywords = SCRAPE_KEYWORDS
-
-    seen = set()
-    active = []
-
-    def _add(kw: str):
-        if not kw or not isinstance(kw, str):
-            return
-        cleaned = kw.strip().lower()
-        if len(cleaned) >= 2 and cleaned not in seen:
-            seen.add(cleaned)
-            active.append(cleaned)
-
-    if profile:
-        # 1. Recommended domain keywords (e.g. AWS, Power BI, Cybersecurity for career-switchers)
-        for rk in profile.get("recommended_keywords", []):
-            _add(rk)
-
-        # 2. Candidate's verified skills
-        candidate_skills = profile.get("summary", {}).get("all_skills", []) or profile.get("skills", [])
-        for s in candidate_skills:
-            _add(s)
-
-    # 3. Base keywords fallback
-    for bk in base_keywords:
-        _add(bk)
-
-    # Return top 20 keywords for fast, targeted scraping
-    return active[:20]
+    return build_keywords(profile, max_keywords=15)
 
 
 def _call_scraper_with_signature(fn, keywords=None, days=None):

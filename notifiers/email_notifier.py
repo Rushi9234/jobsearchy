@@ -395,9 +395,9 @@ def _build_html(
         {PLATFORM_TAGLINE}
       </div>
       <div style="font-size:11px;color:#cbd5e1;">
-        Scanned on {date_str} at {time_str} &nbsp;Â·&nbsp;
-        Built by Rushikesh Kedar, MITAOE Pune &nbsp;Â·&nbsp;
-        <a href="https://github.com/Rushi9234"
+        Scanned on {date_str} at {time_str} &nbsp;&middot;&nbsp;
+        Powered by JobSearchy &nbsp;&middot;&nbsp;
+        <a href="https://github.com/Rushi9234/jobsearchy"
            style="color:#94a3b8;text-decoration:none;">GitHub</a>
       </div>
     </td>
@@ -433,7 +433,6 @@ def _build_plain(jobs: list, user_name: str = "there") -> str:
     lines += [
         "—",
         "Powered by JobSearchy — AI Job Discovery",
-        "Built by Rushikesh Kedar, MITAOE Pune",
     ]
     return "\n".join(lines)
 
@@ -579,7 +578,7 @@ if __name__ == "__main__":
     ]
     ok = send_daily_digest(
         test_jobs,
-        user_name="Rushikesh Baban Kedar",
+        user_name="Test Candidate",
         all_skills=["python","pandas","xgboost","scikit-learn","econometrics"]
     )
     print("âœ… Email sent!" if ok else "âŒ Failed — check searchy.env")

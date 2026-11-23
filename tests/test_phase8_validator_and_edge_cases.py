@@ -240,3 +240,17 @@ class TestPhase8ValidatorAndEdgeCases:
             data = r.get_json()
             assert "docx" in data.get("error", "").lower()
 
+    def test_d2_rust_kubernetes_dynamic_keywords_without_hardcoded_skills(self):
+        from utils.keywords import build_keywords
+        rust_profile = {
+            "skills": ["rust", "kubernetes", "tokio", "actix", "docker", "helm"],
+            "summary": {"all_skills": ["rust", "kubernetes", "tokio", "actix", "docker", "helm"]}
+        }
+        kws = build_keywords(rust_profile, max_keywords=10)
+        assert "rust" in kws
+        assert "kubernetes" in kws
+        assert "docker" in kws
+        assert "econometrics" not in kws
+        assert "quantitative research" not in kws
+
+
