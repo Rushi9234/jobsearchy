@@ -437,15 +437,24 @@ def _build_plain(jobs: list, user_name: str = "there") -> str:
     return "\n".join(lines)
 
 
+class EmailResult(dict):
+    """Result dictionary for email notifier with boolean evaluation support."""
+    def __init__(self, ok: bool, sent: int = 0, reason: str = ""):
+        super().__init__(ok=ok, sent=sent, reason=reason)
+
+    def __bool__(self):
+        return bool(self.get("ok"))
+
+
 def send_daily_digest(
     jobs: list,
     recipient_email: Optional[str] = None,
     user_name: str = "there",
     all_skills: list = None,
-) -> bool:
+) -> EmailResult:
     if not jobs:
         logger.info("[Email] No jobs to send.")
-        return True
+        return EmailResult(ok=False, sent=0, reason="no jobs")
 
     cfg = _get_config()
     if recipient_email and recipient_email.strip():
@@ -453,7 +462,7 @@ def send_daily_digest(
 
     if not all([cfg["sender_email"], cfg["sender_password"], cfg["recipient_email"]]):
         logger.error("[Email] Missing MAIL_FROM, MAIL_PASS or MAIL_TO in environment")
-        return False
+        return EmailResult(ok=False, sent=0, reason="missing credentials")
 
     first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
     top_score  = max((j.get("match_score",0) for j in jobs), default=0)
@@ -484,7 +493,7 @@ def send_daily_digest(
             )
             if resp.status_code in (200, 201):
                 logger.info("[Email via Resend HTTPS] Successfully sent to %s (%d jobs)", cfg["recipient_email"], len(jobs))
-                return True
+                return EmailResult(ok=True, sent=len(jobs), reason="sent via Resend")
             else:
                 logger.error("[Email via Resend] API returned HTTP %d: %s", resp.status_code, resp.text)
         except Exception as e:
@@ -493,7 +502,7 @@ def send_daily_digest(
     # Strategy 2: Direct SMTP (Timeout=8 prevents Render socket hangs)
     if not all([cfg.get("sender_email"), cfg.get("sender_password"), cfg.get("recipient_email")]):
         logger.error("[Email] Missing credentials. Set RESEND_API_KEY (recommended for Render) or MAIL_FROM/MAIL_PASS in environment.")
-        return False
+        return EmailResult(ok=False, sent=0, reason="missing credentials")
 
     try:
         import ssl
@@ -519,16 +528,16 @@ def send_daily_digest(
                 server.sendmail(cfg["sender_email"], cfg["recipient_email"], msg.as_string())
 
         logger.info("[Email via SMTP] Sent to %s (%d jobs)", cfg["recipient_email"], len(jobs))
-        return True
+        return EmailResult(ok=True, sent=len(jobs), reason="sent via SMTP")
     except smtplib.SMTPAuthenticationError:
         logger.error("[Email] Auth failed — check MAIL_FROM and MAIL_PASS (use Gmail App Password)")
-        return False
+        return EmailResult(ok=False, sent=0, reason="smtp authentication failed")
     except (TimeoutError, smtplib.SMTPConnectError, OSError) as e:
         logger.error("[Email] Connection timed out / blocked: %s. On Render free tier, outbound SMTP ports 465/587 are blocked. Please set RESEND_API_KEY.", e)
-        return False
+        return EmailResult(ok=False, sent=0, reason=f"smtp connection error: {e}")
     except Exception as e:
         logger.error("[Email] Error: %s", e)
-        return False
+        return EmailResult(ok=False, sent=0, reason=f"send error: {e}")
 
 
 def send_alert_email(job: dict) -> bool:

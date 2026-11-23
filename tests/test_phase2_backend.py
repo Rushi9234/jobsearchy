@@ -53,21 +53,40 @@ class TestPhase2Backend(unittest.TestCase):
         self.assertIn("&lt;script&gt;", card_html)
 
     def test_send_daily_digest_empty_jobs(self):
-        success = send_daily_digest(jobs=[], recipient_email="test@example.com")
-        self.assertTrue(success)
+        res = send_daily_digest(jobs=[], recipient_email="test@example.com")
+        self.assertFalse(res)
+        self.assertIsInstance(res, dict)
+        self.assertFalse(res.get("ok"))
+        self.assertEqual(res.get("sent"), 0)
+        self.assertEqual(res.get("reason"), "no jobs")
 
-    def test_send_digest_endpoint_success(self):
+    def test_send_digest_endpoint_zero_jobs(self):
         client = app.test_client()
         with patch.dict(os.environ, {"ADMIN_TOKEN": "secret-token", "DIGEST_TO": "owner@example.com"}):
-            with patch("web_portal.send_daily_digest", return_value=True):
+            with patch("web_portal.get_top_jobs", return_value=[]):
                 resp = client.post(
                     "/api/send-digest",
                     json={"email": "tester@example.com"},
                     headers={"X-Admin-Token": "secret-token"}
                 )
-                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.status_code, 400)
                 data = resp.get_json()
-                self.assertTrue(data.get("success"))
+                self.assertFalse(data.get("ok"))
+                self.assertIn("no jobs", data.get("error", "").lower())
+
+    def test_send_digest_endpoint_success(self):
+        client = app.test_client()
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "secret-token", "DIGEST_TO": "owner@example.com"}):
+            with patch("web_portal.get_top_jobs", return_value=[{"id": 1, "title": "Dev"}]):
+                with patch("web_portal.send_daily_digest", return_value={"ok": True, "sent": 1, "reason": "sent"}):
+                    resp = client.post(
+                        "/api/send-digest",
+                        json={"email": "tester@example.com"},
+                        headers={"X-Admin-Token": "secret-token"}
+                    )
+                    self.assertEqual(resp.status_code, 200)
+                    data = resp.get_json()
+                    self.assertTrue(data.get("success"))
 
     def test_get_conn_caller_exception_propagates_cleanly(self):
         # B1: Exceptions raised inside the caller block must propagate as-is,

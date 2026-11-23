@@ -1191,7 +1191,16 @@ def send_digest():
             user_name=user_name,
             all_skills=all_skills,
         )
-        if result:
+        if isinstance(result, dict):
+            if result.get("ok"):
+                return jsonify({"ok": True, "success": True, "sent": result.get("sent", len(jobs)), "message": f"Email digest sent to {to_email}!"})
+            else:
+                reason = result.get("reason", "no jobs to send")
+                err_msg = "No jobs to send" if reason == "no jobs" else "send failed"
+                status_code = 400 if reason == "no jobs" else 500
+                logger.error("[send-digest] Delivery failed from send_daily_digest: %s", reason)
+                return jsonify({"ok": False, "error": err_msg, "reason": reason}), status_code
+        elif result:
             return jsonify({"ok": True, "success": True, "message": f"Email digest sent to {to_email}!"})
         else:
             logger.error("[send-digest] Delivery failed from send_daily_digest")
