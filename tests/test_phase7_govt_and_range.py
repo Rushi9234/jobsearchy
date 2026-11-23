@@ -113,7 +113,41 @@ class TestGovtAndRange(unittest.TestCase):
         self.assertNotEqual(classify_job({"company": "Bluebex Pvt Ltd", "title": "Associate"}), "govt")
         self.assertEqual(classify_job({"company": "Acme Inc", "title": "Product Sprint Lead"}), "job")
 
+    def test_job_posted_20_days_ago_excluded_from_7_day_filter_d3(self):
+        # D3: Job posted 20 days ago (even if scraped_at is today) must be excluded from last 7 days filter
+        from database.db import init_db, insert_job, get_conn, get_jobs_filtered
+        init_db()
+
+        twenty_days_ago = (datetime.now() - timedelta(days=20)).isoformat()
+        today = datetime.now().isoformat()
+
+        job_20d = {
+            "job_id": "test_d3_old_posted",
+            "source": "internshala",
+            "title": "Old Intern",
+            "company": "Legacy Corp",
+            "url": "https://example.com/job/old",
+            "match_score": 90.0,
+            "posted_at": twenty_days_ago,
+            "scraped_at": today
+        }
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id='test_d3_old_posted'")
+
+        insert_job(job_20d)
+
+        # 7-day query must EXCLUDE this job
+        filtered_7d = get_jobs_filtered(days=7, limit=100)
+        filtered_ids_7d = [j["job_id"] for j in filtered_7d]
+        self.assertNotIn("test_d3_old_posted", filtered_ids_7d)
+
+        # 30-day query must INCLUDE this job
+        filtered_30d = get_jobs_filtered(days=30, limit=100)
+        filtered_ids_30d = [j["job_id"] for j in filtered_30d]
+        self.assertIn("test_d3_old_posted", filtered_ids_30d)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

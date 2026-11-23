@@ -87,6 +87,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 is_saved        INTEGER DEFAULT 0,
                 is_applied      INTEGER DEFAULT 0,
                 scraped_at      TEXT    NOT NULL,
+                posted_at       TEXT,
                 created_at      TEXT    DEFAULT (datetime('now')),
                 UNIQUE (job_id, source)
             );
@@ -137,6 +138,14 @@ def init_db(db_path: Optional[str] = None) -> None:
                 updated_at  TEXT    DEFAULT (datetime('now'))
             );
         """)
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN posted_at TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_posted_at ON jobs(COALESCE(posted_at, scraped_at) DESC)")
+        except Exception:
+            pass
     logger.info("Database initialized at %s", DB_PATH)
 
 
@@ -207,22 +216,24 @@ def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
     """
     Insert a job dict. Returns True if inserted (new), False if duplicate.
     Expected keys: job_id, source, title, company, location, duration,
-                   stipend, url, tags(list), description, match_score, scraped_at
+                   stipend, url, tags(list), description, match_score, scraped_at, posted_at
     """
     tags_json = json.dumps(job.get("tags", []))
     scraped_at = job.get("scraped_at", datetime.now().isoformat())
+    posted_at = job.get("posted_at")
     try:
         with get_conn(db_path) as conn:
             conn.execute("""
                 INSERT OR IGNORE INTO jobs
                     (job_id, source, title, company, location, duration,
-                     stipend, url, tags, description, match_score, scraped_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                     stipend, url, tags, description, match_score, scraped_at, posted_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 job["job_id"], job["source"], job["title"],
                 job.get("company"), job.get("location"), job.get("duration"),
                 job.get("stipend"), job["url"], tags_json,
                 job.get("description"), job.get("match_score", 0.0), scraped_at,
+                posted_at,
             ))
             return conn.execute(
                 "SELECT changes()"
@@ -249,12 +260,13 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
             continue
         tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
         scraped_at = job.get("scraped_at") or now_iso
+        posted_at = job.get("posted_at")
         score = float(job.get("match_score") or job.get("score") or 0.0)
         rows.append((
             jid, src, title,
             job.get("company"), job.get("location"), job.get("duration"),
             job.get("stipend"), str(job.get("url", "#")), tags_json,
-            job.get("description"), score, scraped_at
+            job.get("description"), score, scraped_at, posted_at
         ))
 
     if not rows:
@@ -265,8 +277,8 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
         cursor.executemany("""
             INSERT OR IGNORE INTO jobs
                 (job_id, source, title, company, location, duration,
-                 stipend, url, tags, description, match_score, scraped_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                 stipend, url, tags, description, match_score, scraped_at, posted_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, rows)
         return cursor.rowcount if (cursor.rowcount and cursor.rowcount > 0) else len(rows)
 
@@ -280,7 +292,7 @@ def get_unnotified_jobs(
         rows = conn.execute("""
             SELECT * FROM jobs
             WHERE is_notified = 0 AND match_score >= ?
-            ORDER BY match_score DESC, scraped_at DESC
+            ORDER BY match_score DESC, COALESCE(posted_at, scraped_at) DESC
             LIMIT ?
         """, (min_score, limit)).fetchall()
         return [dict(r) for r in rows]
@@ -297,7 +309,7 @@ def get_top_jobs(
     if source:
         query += " AND source = ?"
         params.append(source)
-    query += " ORDER BY match_score DESC, scraped_at DESC LIMIT ?"
+    query += " ORDER BY match_score DESC, COALESCE(posted_at, scraped_at) DESC LIMIT ?"
     params.append(limit)
     with get_conn(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
@@ -323,14 +335,14 @@ def get_jobs_filtered(
 
     if days is not None and days > 0:
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
-        query += " AND (scraped_at >= ? OR source LIKE '%pmis%' OR source LIKE '%portal%' OR source LIKE '%static%')"
+        query += " AND (COALESCE(posted_at, scraped_at) >= ? OR source LIKE '%pmis%' OR source LIKE '%portal%' OR source LIKE '%static%')"
         params.append(cutoff)
 
     if source:
         query += " AND source LIKE ?"
         params.append(f"%{source}%")
 
-    query += " ORDER BY match_score DESC, scraped_at DESC LIMIT ? OFFSET ?"
+    query += " ORDER BY match_score DESC, COALESCE(posted_at, scraped_at) DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
     with get_conn(db_path) as conn:

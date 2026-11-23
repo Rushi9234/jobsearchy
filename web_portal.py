@@ -863,7 +863,7 @@ def get_jobs():
         if "portal" in src or "static" in src or "pmis" in src:
             j["days_ago"] = 0
         else:
-            j["days_ago"] = _calc_days_ago(j.get("scraped_at", ""))
+            j["days_ago"] = _calc_days_ago(j.get("posted_at") or j.get("scraped_at", ""))
 
         if days is not None and j["days_ago"] > days:
             continue
