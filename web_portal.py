@@ -1158,6 +1158,10 @@ def whatsapp_share():
 # ── Pipeline reset ────────────────────────────────────────────────────────────
 @app.route("/api/pipeline-reset", methods=["POST"])
 def pipeline_reset():
+    # S3 Security Guard: Require admin token
+    err = require_admin()
+    if err:
+        return err
     global pipeline_status
     pipeline_status = {"running": False, "message": "Reset by user.", "progress": 0}
     return jsonify({"success": True})

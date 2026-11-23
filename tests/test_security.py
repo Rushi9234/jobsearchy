@@ -118,3 +118,29 @@ class TestSecurityS2(unittest.TestCase):
         if res.status_code == 401:
             self.fail("Authorized token was rejected with 401")
 
+
+class TestSecurityS3(unittest.TestCase):
+
+    def setUp(self):
+        self.client = app.test_client()
+        os.environ["ADMIN_TOKEN"] = "test-secret-token-12345"
+
+    def tearDown(self):
+        os.environ.pop("ADMIN_TOKEN", None)
+
+    def test_pipeline_reset_unauthorized_without_token(self):
+        # Anonymous POST /api/pipeline-reset must return 401
+        res = self.client.post("/api/pipeline-reset")
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.get_json().get("ok"), False)
+
+    def test_pipeline_reset_authorized_with_token(self):
+        # Authorized POST /api/pipeline-reset must return 200
+        res = self.client.post(
+            "/api/pipeline-reset",
+            headers={"X-Admin-Token": "test-secret-token-12345"}
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json().get("success"), True)
+
+
