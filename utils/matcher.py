@@ -812,6 +812,78 @@ def explain_score(profile: dict, job: dict) -> dict:
     return bd
 
 
+# ── User Feedback Signal (M6) ───────────────────────────────────────────────
+
+def feedback_adjustment(job: dict, feedback_rows: list[dict]) -> float:
+    """
+    Derives ranking score adjustment in [-10.0, +10.0] from user feedback:
+    - Same-company penalty for 'hide' (-3.0 per hidden job, max -8.0).
+    - Same-company boost for 'save' (+2.0 per saved job) and 'apply' (+2.5 per applied job).
+    - Shared-skill penalty for skills in hidden jobs, boost for skills in saved/applied jobs.
+    Returns clamped adjustment in [-10.0, +10.0].
+    """
+    if not feedback_rows or not job:
+        return 0.0
+
+    job_company = (job.get("company") or "").lower().strip()
+    raw_tags = job.get("tags") or []
+    if isinstance(raw_tags, str):
+        try:
+            raw_tags = json.loads(raw_tags)
+        except Exception:
+            raw_tags = []
+    job_skills = {s.lower().strip() for s in raw_tags if s}
+
+    company_adjustment = 0.0
+    skill_adjustment = 0.0
+
+    for fb in feedback_rows:
+        action = fb.get("action")
+        fb_company = (fb.get("company") or "").lower().strip()
+        raw_fb_tags = fb.get("tags") or []
+        if isinstance(raw_fb_tags, str):
+            try:
+                raw_fb_tags = json.loads(raw_fb_tags)
+            except Exception:
+                raw_fb_tags = []
+        fb_skills = {s.lower().strip() for s in raw_fb_tags if s}
+
+        # 1. Company similarity
+        if job_company and fb_company and job_company == fb_company:
+            if action == "hide":
+                company_adjustment -= 3.0
+            elif action == "save":
+                company_adjustment += 2.0
+            elif action == "apply":
+                company_adjustment += 2.5
+
+        # 2. Shared skill similarity
+        if job_skills and fb_skills:
+            overlap = len(job_skills & fb_skills)
+            if overlap >= 2:
+                if action == "hide":
+                    skill_adjustment -= 1.0
+                elif action in ("save", "apply"):
+                    skill_adjustment += 1.0
+
+    company_adjustment = max(-8.0, min(6.0, company_adjustment))
+    skill_adjustment = max(-3.0, min(4.0, skill_adjustment))
+
+    total = company_adjustment + skill_adjustment
+    return max(-10.0, min(10.0, round(total, 2)))
+
+
+def apply_feedback_ranking(jobs: list[dict], feedback_rows: list[dict]) -> list[dict]:
+    """
+    Ranks jobs adjusting for feedback history without mutating stored match_score.
+    """
+    for j in jobs:
+        adj = feedback_adjustment(j, feedback_rows)
+        j["feedback_adjustment"] = adj
+        j["ranked_score"] = round(j.get("match_score", 0.0) + adj, 2)
+    return sorted(jobs, key=lambda j: j.get("ranked_score", 0.0), reverse=True)
+
+
 # ── Self-test ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":

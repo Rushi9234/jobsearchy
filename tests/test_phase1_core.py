@@ -656,6 +656,63 @@ class TestPhase1Core(unittest.TestCase):
         expected = round(0.5 * (h_job["breakdown"]["emb_cosine"]) + 0.5 * base_score, 2)
         self.assertAlmostEqual(h_job["match_score"], expected, places=1)
 
+    def test_feedback_signal_ranking_m6(self):
+        # M6: Hiding jobs from a company penalizes that company; does not alter stored match_score
+        from database.db import record_feedback, get_feedback_rows, insert_job, get_conn
+        from utils.matcher import feedback_adjustment, apply_feedback_ranking
+
+        with get_conn() as conn:
+            conn.execute("DELETE FROM feedback")
+            conn.execute("DELETE FROM jobs WHERE job_id LIKE 'test_m6_%'")
+
+        # Insert reference jobs
+        insert_job({"job_id": "test_m6_spam_1", "source": "internshala", "title": "Telecaller", "company": "SpamCorp", "url": "https://a.com/1", "tags": ["sales"]})
+        insert_job({"job_id": "test_m6_spam_2", "source": "internshala", "title": "Cold Caller", "company": "SpamCorp", "url": "https://a.com/2", "tags": ["sales"]})
+        insert_job({"job_id": "test_m6_spam_3", "source": "internshala", "title": "Data Entry", "company": "SpamCorp", "url": "https://a.com/3", "tags": ["typing"]})
+
+        # User hides 3 jobs from SpamCorp
+        record_feedback("test_m6_spam_1", "hide")
+        record_feedback("test_m6_spam_2", "hide")
+        record_feedback("test_m6_spam_3", "hide")
+
+        feedback_rows = get_feedback_rows()
+        self.assertGreaterEqual(len(feedback_rows), 3)
+
+        # Two candidate jobs to rank
+        spam_job = {
+            "job_id": "test_m6_spam_new",
+            "title": "Software Intern",
+            "company": "SpamCorp",
+            "match_score": 82.0,
+            "tags": ["python"]
+        }
+        good_job = {
+            "job_id": "test_m6_good_new",
+            "title": "Software Intern",
+            "company": "GoodCorp",
+            "match_score": 78.0,
+            "tags": ["python"]
+        }
+
+        # SpamCorp gets negative adjustment (penalty capped at -8.0)
+        adj_spam = feedback_adjustment(spam_job, feedback_rows)
+        self.assertEqual(adj_spam, -8.0)
+
+        # GoodCorp gets 0.0 adjustment
+        adj_good = feedback_adjustment(good_job, feedback_rows)
+        self.assertEqual(adj_good, 0.0)
+
+        # Apply feedback ranking
+        ranked = apply_feedback_ranking([spam_job, good_job], feedback_rows)
+
+        # GoodCorp (78.0) now ranks ABOVE SpamCorp (82.0 - 8.0 = 74.0)
+        self.assertEqual(ranked[0]["company"], "GoodCorp")
+        self.assertEqual(ranked[1]["company"], "SpamCorp")
+
+        # Stored match_score remains untouched
+        self.assertEqual(spam_job["match_score"], 82.0)
+        self.assertEqual(good_job["match_score"], 78.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -219,6 +219,24 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_job_scores_user ON job_scores(user_id, score DESC)")
         except Exception:
             pass
+
+        # Feedback signal table (M6)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS feedback (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id      TEXT NOT NULL,
+                action      TEXT NOT NULL CHECK(action IN ('save','hide','apply')),
+                created_at  TEXT DEFAULT (datetime('now'))
+            );
+        """)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_job ON feedback(job_id)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_action ON feedback(action)")
+        except Exception:
+            pass
     logger.info("Database initialized at %s", DB_PATH)
 
 
@@ -818,6 +836,47 @@ def update_match_scores(scores: dict[int, float], db_path: Optional[str] = None)
             "UPDATE jobs SET match_score=? WHERE id=?",
             [(score, jid) for jid, score in scores.items()],
         )
+
+
+def record_feedback(job_id: str, action: str, db_path: Optional[str] = None) -> bool:
+    """
+    Record user feedback action ('save', 'hide', 'apply') for a job.
+    """
+    action = action.lower().strip()
+    if action not in ('save', 'hide', 'apply'):
+        raise ValueError(f"Invalid feedback action: {action}. Must be one of ('save', 'hide', 'apply')")
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "INSERT INTO feedback (job_id, action, created_at) VALUES (?, ?, datetime('now'))",
+            (str(job_id), action)
+        )
+        return True
+
+
+def get_feedback_rows(db_path: Optional[str] = None) -> list[dict]:
+    """
+    Retrieve all feedback rows enriched with job company, tags, and title for ranking adjustments.
+    """
+    with get_conn(db_path) as conn:
+        rows = conn.execute("""
+            SELECT f.id, f.job_id, f.action, f.created_at, j.company, j.tags, j.title
+            FROM feedback f
+            LEFT JOIN jobs j ON f.job_id = j.job_id OR f.job_id = CAST(j.id AS TEXT)
+            ORDER BY f.id DESC
+        """).fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            tags = d.get("tags")
+            if tags and isinstance(tags, str):
+                try:
+                    d["tags"] = json.loads(tags)
+                except Exception:
+                    d["tags"] = []
+            elif not tags:
+                d["tags"] = []
+            result.append(d)
+        return result
 
 
 if __name__ == "__main__":
