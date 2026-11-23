@@ -88,6 +88,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 is_applied      INTEGER DEFAULT 0,
                 scraped_at      TEXT    NOT NULL,
                 posted_at       TEXT,
+                last_seen_at    TEXT,
                 created_at      TEXT    DEFAULT (datetime('now')),
                 UNIQUE (job_id, source)
             );
@@ -143,7 +144,15 @@ def init_db(db_path: Optional[str] = None) -> None:
         except Exception:
             pass
         try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN last_seen_at TEXT")
+        except Exception:
+            pass
+        try:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_posted_at ON jobs(COALESCE(posted_at, scraped_at) DESC)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs(COALESCE(last_seen_at, scraped_at) DESC)")
         except Exception:
             pass
     logger.info("Database initialized at %s", DB_PATH)
@@ -215,25 +224,29 @@ def filter_unseen(jobs: list[dict], db_path: Optional[str] = None) -> list[dict]
 def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
     """
     Insert a job dict. Returns True if inserted (new), False if duplicate.
+    Updates last_seen_at on conflict.
     Expected keys: job_id, source, title, company, location, duration,
-                   stipend, url, tags(list), description, match_score, scraped_at, posted_at
+                   stipend, url, tags(list), description, match_score, scraped_at, posted_at, last_seen_at
     """
     tags_json = json.dumps(job.get("tags", []))
     scraped_at = job.get("scraped_at", datetime.now().isoformat())
     posted_at = job.get("posted_at")
+    last_seen_at = job.get("last_seen_at") or scraped_at
     try:
         with get_conn(db_path) as conn:
             conn.execute("""
-                INSERT OR IGNORE INTO jobs
+                INSERT INTO jobs
                     (job_id, source, title, company, location, duration,
-                     stipend, url, tags, description, match_score, scraped_at, posted_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(job_id, source) DO UPDATE SET
+                    last_seen_at = excluded.last_seen_at
             """, (
                 job["job_id"], job["source"], job["title"],
                 job.get("company"), job.get("location"), job.get("duration"),
                 job.get("stipend"), job["url"], tags_json,
                 job.get("description"), job.get("match_score", 0.0), scraped_at,
-                posted_at,
+                posted_at, last_seen_at
             ))
             return conn.execute(
                 "SELECT changes()"
@@ -245,6 +258,7 @@ def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
 def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
     """
     Batch inserts multiple job dicts using executemany in a single connection.
+    Updates last_seen_at on conflict.
     Returns the count of successfully inserted rows.
     """
     if not jobs:
@@ -261,12 +275,13 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
         tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
         scraped_at = job.get("scraped_at") or now_iso
         posted_at = job.get("posted_at")
+        last_seen_at = job.get("last_seen_at") or now_iso
         score = float(job.get("match_score") or job.get("score") or 0.0)
         rows.append((
             jid, src, title,
             job.get("company"), job.get("location"), job.get("duration"),
             job.get("stipend"), str(job.get("url", "#")), tags_json,
-            job.get("description"), score, scraped_at, posted_at
+            job.get("description"), score, scraped_at, posted_at, last_seen_at
         ))
 
     if not rows:
@@ -275,10 +290,12 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
     with get_conn(db_path) as conn:
         cursor = conn.cursor()
         cursor.executemany("""
-            INSERT OR IGNORE INTO jobs
+            INSERT INTO jobs
                 (job_id, source, title, company, location, duration,
-                 stipend, url, tags, description, match_score, scraped_at, posted_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 stipend, url, tags, description, match_score, scraped_at, posted_at, last_seen_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(job_id, source) DO UPDATE SET
+                last_seen_at = excluded.last_seen_at
         """, rows)
         return cursor.rowcount if (cursor.rowcount and cursor.rowcount > 0) else len(rows)
 
@@ -327,11 +344,21 @@ def get_jobs_filtered(
     """
     High-performance indexed query filtering by date cutoff and match score at SQL level.
     Portals (PMIS, official government) are always preserved.
+    Excludes jobs unseen for >14 days unless is_saved = 1 or source is portal/pmis/static.
     """
     from datetime import datetime, timedelta
 
-    query = "SELECT * FROM jobs WHERE match_score >= ?"
-    params: list[Any] = [min_score]
+    cutoff_14d = (datetime.now() - timedelta(days=14)).isoformat()
+    query = """
+        SELECT * FROM jobs
+        WHERE match_score >= ?
+          AND (is_saved = 1
+               OR COALESCE(last_seen_at, scraped_at) >= ?
+               OR source LIKE '%pmis%'
+               OR source LIKE '%portal%'
+               OR source LIKE '%static%')
+    """
+    params: list[Any] = [min_score, cutoff_14d]
 
     if days is not None and days > 0:
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
@@ -348,6 +375,25 @@ def get_jobs_filtered(
     with get_conn(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
+
+
+def purge_old_jobs(retention_days: int = 60, db_path: Optional[str] = None) -> int:
+    """
+    Deletes unsaved jobs older than retention_days that haven't been seen recently.
+    Returns the number of deleted rows.
+    """
+    from datetime import datetime, timedelta
+    cutoff = (datetime.now() - timedelta(days=retention_days)).isoformat()
+    with get_conn(db_path) as conn:
+        cursor = conn.execute("""
+            DELETE FROM jobs
+            WHERE is_saved = 0
+              AND COALESCE(last_seen_at, scraped_at) < ?
+              AND source NOT LIKE '%pmis%'
+              AND source NOT LIKE '%portal%'
+              AND source NOT LIKE '%static%'
+        """, (cutoff,))
+        return cursor.rowcount if cursor.rowcount is not None else 0
 
 
 def get_all_jobs(

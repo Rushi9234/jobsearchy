@@ -172,8 +172,102 @@ class TestPhase1Core(unittest.TestCase):
 
         self.assertLessEqual(conn_count[0], 3, f"Too many connections: {conn_count[0]} > 3")
 
+    def test_dead_listings_unseen_14_days_excluded_d4(self):
+        # D4: Exclude jobs unseen for >14 days, test UPSERT on conflict, and test purge_old_jobs
+        from database.db import init_db, insert_job, get_conn, get_jobs_filtered, purge_old_jobs
+        from datetime import datetime, timedelta
+        init_db()
+
+        now = datetime.now()
+        sixteen_days_ago = (now - timedelta(days=16)).isoformat()
+        seventy_days_ago = (now - timedelta(days=70)).isoformat()
+        today = now.isoformat()
+
+        job_stale = {
+            "job_id": "test_d4_stale_16d",
+            "source": "internshala",
+            "title": "Stale Job",
+            "company": "Stale Corp",
+            "url": "https://example.com/job/stale",
+            "match_score": 85.0,
+            "scraped_at": sixteen_days_ago,
+            "last_seen_at": sixteen_days_ago,
+            "is_saved": 0
+        }
+        job_saved_stale = {
+            "job_id": "test_d4_saved_stale",
+            "source": "internshala",
+            "title": "Saved Stale Job",
+            "company": "Saved Corp",
+            "url": "https://example.com/job/saved_stale",
+            "match_score": 85.0,
+            "scraped_at": sixteen_days_ago,
+            "last_seen_at": sixteen_days_ago,
+            "is_saved": 1
+        }
+        job_fresh = {
+            "job_id": "test_d4_fresh_today",
+            "source": "internshala",
+            "title": "Fresh Job",
+            "company": "Fresh Corp",
+            "url": "https://example.com/job/fresh",
+            "match_score": 85.0,
+            "scraped_at": today,
+            "last_seen_at": today,
+            "is_saved": 0
+        }
+        job_ancient = {
+            "job_id": "test_d4_ancient_70d",
+            "source": "internshala",
+            "title": "Ancient Job",
+            "company": "Ancient Corp",
+            "url": "https://example.com/job/ancient",
+            "match_score": 85.0,
+            "scraped_at": seventy_days_ago,
+            "last_seen_at": seventy_days_ago,
+            "is_saved": 0
+        }
+
+        with get_conn() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id LIKE 'test_d4_%'")
+
+        insert_job(job_stale)
+        insert_job(job_saved_stale)
+        # Mark as saved explicitly in DB in case insert_job doesn't take is_saved directly
+        with get_conn() as conn:
+            conn.execute("UPDATE jobs SET is_saved = 1 WHERE job_id = 'test_d4_saved_stale'")
+        insert_job(job_fresh)
+        insert_job(job_ancient)
+
+        jobs = get_jobs_filtered(limit=100)
+        job_ids = [j["job_id"] for j in jobs]
+
+        # Fresh job must be in results
+        self.assertIn("test_d4_fresh_today", job_ids)
+        # Saved stale job must remain in results
+        self.assertIn("test_d4_saved_stale", job_ids)
+        # Stale unsaved job unseen for >14 days must NOT appear in results
+        self.assertNotIn("test_d4_stale_16d", job_ids)
+
+        # Test UPSERT updates last_seen_at
+        job_stale_reseen = dict(job_stale)
+        job_stale_reseen["last_seen_at"] = today
+        insert_job(job_stale_reseen)
+
+        jobs_after = get_jobs_filtered(limit=100)
+        job_ids_after = [j["job_id"] for j in jobs_after]
+        self.assertIn("test_d4_stale_16d", job_ids_after)
+
+        # Test purge_old_jobs
+        deleted = purge_old_jobs(retention_days=60)
+        self.assertGreaterEqual(deleted, 1)
+        with get_conn() as conn:
+            row = conn.execute("SELECT 1 FROM jobs WHERE job_id = 'test_d4_ancient_70d'").fetchone()
+            self.assertIsNone(row, "Ancient unsaved job should have been purged")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
