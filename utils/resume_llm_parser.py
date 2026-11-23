@@ -25,6 +25,7 @@ from utils.resume_parser import (
     TECH_SKILLS,
     SOFT_SKILLS,
 )
+from utils.resume_validator import validate_resume_document, sanitize_candidate_name
 
 logger = logging.getLogger("jobsearchy.llm_parser")
 
@@ -184,19 +185,20 @@ def parse_resume_hybrid(file_path: str) -> dict:
     3. If not found or if API fails, transparently falls back to our upgraded regex parser.
     4. Combines results with weighted skill aggregation and domain classification.
     """
+    # Step 0: Extract text from document
+    raw_text = extract_text(file_path)
+
+    # Step 1: Gatekeeper validation
+    validation = validate_resume_document(raw_text)
+    if not validation["is_valid"]:
+        raise ValueError(validation["error_message"])
+
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
 
-    # Step 1: If neither key is present, use our tested offline regex parser directly
+    # Step 2: If neither key is present, use our tested offline regex parser directly
     if not groq_key and not gemini_key:
-        logger.info("[ResumeParser] No LLM keys (GROQ_API_KEY / GEMINI_API_KEY) found. Using upgraded offline regex parser.")
-        return parse_resume_regex(file_path)
-
-    # Step 2: Extract text from document
-    try:
-        raw_text = extract_text(file_path)
-    except Exception as e:
-        logger.error(f"[ResumeParser] Failed to extract text from {file_path}: {e}")
+        logger.info("[ResumeParser] No LLM keys found. Using upgraded offline regex parser.")
         return parse_resume_regex(file_path)
 
     parsed_llm = None
@@ -223,7 +225,9 @@ def parse_resume_hybrid(file_path: str) -> dict:
         return parse_resume_regex(file_path)
 
     # Step 6: Format and augment LLM result with skill confidence weighting
-    logger.info(f"[ResumeParser] Successfully parsed resume for candidate: {parsed_llm.get('name')}")
+    raw_name = parsed_llm.get("name") or "Candidate"
+    clean_name = sanitize_candidate_name(raw_name, parsed_llm.get("email"))
+    logger.info(f"[ResumeParser] Successfully parsed resume for candidate: {clean_name}")
 
     skills_raw = parsed_llm.get("skills", [])
     if isinstance(skills_raw, dict):
@@ -240,13 +244,14 @@ def parse_resume_hybrid(file_path: str) -> dict:
     # Calculate weighted skill confidences
     weighted = build_weighted_skills(skills_flat, projects, experience, certifications)
     all_skills_flat = weighted["all_skills"]
-    domain = detect_domain(raw_text, all_skills_flat)
+    domain_data = validation["domain"]
+    domain = domain_data["domain_key"]
 
     return {
         "source_file":     str(Path(file_path).resolve()),
-        "parsed_at":       datetime.datetime.utcnow().isoformat() + "Z",
+        "parsed_at":       datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "parser_engine":   "llm_hybrid",
-        "name":            parsed_llm.get("name") or "Unknown",
+        "name":            clean_name,
         "email":           parsed_llm.get("email"),
         "phone":           parsed_llm.get("phone"),
         "links":           parsed_llm.get("links") or {},
@@ -258,6 +263,14 @@ def parse_resume_hybrid(file_path: str) -> dict:
         "college":         parsed_llm.get("college"),
         "current_course":  parsed_llm.get("current_course"),
         "domain":          domain,
+        "domain_name":     domain_data["domain_name"],
+        "domain_guidance": domain_data["guidance"],
+        "is_tech_software": domain_data["is_tech_software"],
+        "is_cross_disciplinary": domain_data.get("is_cross_disciplinary", False),
+        "transition_headline": domain_data.get("transition_headline"),
+        "acquired_tracks": domain_data.get("acquired_tracks", []),
+        "recommended_keywords": domain_data.get("recommended_keywords", []),
+        "completeness_score": validation["completeness_score"],
         "year_of_study":   parsed_llm.get("year_of_study"),
         "cgpa":            parsed_llm.get("cgpa"),
         "projects":        projects,
@@ -270,5 +283,7 @@ def parse_resume_hybrid(file_path: str) -> dict:
             "has_experience": len(experience) > 0,
             "num_projects":   len(projects),
             "num_certs":      len(certifications),
+            "completeness":   validation["completeness_score"],
+            "domain":         domain_data["domain_name"],
         },
     }

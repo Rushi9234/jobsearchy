@@ -20,6 +20,7 @@ import sys
 import datetime
 from pathlib import Path
 from typing import Optional
+from utils.resume_validator import validate_resume_document, sanitize_candidate_name
 
 try:
     import pdfplumber
@@ -66,6 +67,9 @@ TECH_SKILLS = {
     "linux","ubuntu","unix","git","github","gitlab","bitbucket",
     "android","ios","flutter","react native","xamarin","ionic",
     "blockchain","web3","solidity","arduino","raspberry pi","embedded","iot","vlsi",
+    "autocad","solidworks","catia","ansys","revit","staad pro","staad.pro","creo","cad/cam","cnc","bim","mechatronics","fea","cfd","simulink","labview",
+    "cybersecurity","cyber security","information security","network security","ethical hacking","penetration testing","pen testing","soc","siem","wireshark","kali linux","burp suite","owasp","firewall","cryptography",
+    "cloud computing","cloud practitioner","aws certified","azure fundamentals","devops","etl",
     "selenium","playwright","cypress","beautifulsoup","scrapy","requests","puppeteer",
     "excel","tableau","power bi","powerbi","figma","canva","ms office",
     "shap","smote","gradio","streamlit","jupyter","colab","google colab",
@@ -102,21 +106,26 @@ EDUCATION_KEYWORDS = [
 # ── Text extraction ──────────────────────────────────────────────────────────
 
 def extract_text_from_pdf(path: str) -> str:
-    if PDF_BACKEND == "pdfplumber":
-        import pdfplumber
-        parts = []
-        with pdfplumber.open(path) as pdf:
-            for page in pdf.pages:
-                t = page.extract_text(x_tolerance=2, y_tolerance=2)
-                if t:
-                    parts.append(t)
-        return "\n".join(parts)
-    elif PDF_BACKEND == "pypdf":
-        from pypdf import PdfReader
-        reader = PdfReader(path)
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
-    else:
-        raise ImportError("Install pdfplumber: pip install pdfplumber")
+    try:
+        if PDF_BACKEND == "pdfplumber":
+            import pdfplumber
+            parts = []
+            with pdfplumber.open(path) as pdf:
+                for page in pdf.pages:
+                    t = page.extract_text(x_tolerance=2, y_tolerance=2)
+                    if t:
+                        parts.append(t)
+            return "\n".join(parts)
+        elif PDF_BACKEND == "pypdf":
+            from pypdf import PdfReader
+            reader = PdfReader(path)
+            return "\n".join(page.extract_text() or "" for page in reader.pages)
+        else:
+            raise ImportError("Install pdfplumber: pip install pdfplumber")
+    except (ValueError, ImportError):
+        raise
+    except Exception as e:
+        raise ValueError(f"Could not read PDF (file may be corrupted or not a valid PDF): {e}")
 
 
 def extract_text_from_docx(path: str) -> str:
@@ -376,9 +385,9 @@ def extract_name(text: str) -> str:
             w.upper() if len(w.rstrip(".")) == 1 else w.capitalize()
             for w in best_name.split()
         )
-        return formatted
+        return sanitize_candidate_name(formatted)
 
-    return "Unknown"
+    return "Candidate"
 
 
 def extract_email(text: str) -> Optional[str]:
@@ -752,10 +761,15 @@ def parse_resume(file_path: str) -> dict:
     print(f"[JobSearchy] Parsing resume: {file_path}")
     raw_text = extract_text(file_path)
 
-    name = extract_name(raw_text)
+    # 1. Gatekeeper Validation
+    validation = validate_resume_document(raw_text)
+    if not validation["is_valid"]:
+        raise ValueError(validation["error_message"])
+
     email = extract_email(raw_text)
     phone = extract_phone(raw_text)
     links = extract_links(raw_text)
+    name = sanitize_candidate_name(extract_name(raw_text), email)
 
     education = extract_education(raw_text)
     college = extract_college(raw_text)
@@ -773,7 +787,8 @@ def parse_resume(file_path: str) -> dict:
     weighted = build_weighted_skills(explicit_all, projects, experience, certifications)
     all_skills_flat = weighted["all_skills"]
 
-    domain = detect_domain(raw_text, all_skills_flat)
+    domain_data = validation["domain"]
+    domain = domain_data["domain_key"]
 
     return {
         "source_file":     str(Path(file_path).resolve()),
@@ -790,6 +805,14 @@ def parse_resume(file_path: str) -> dict:
         "college":         college,
         "current_course":  current_course,
         "domain":          domain,
+        "domain_name":     domain_data["domain_name"],
+        "domain_guidance": domain_data["guidance"],
+        "is_tech_software": domain_data["is_tech_software"],
+        "is_cross_disciplinary": domain_data.get("is_cross_disciplinary", False),
+        "transition_headline": domain_data.get("transition_headline"),
+        "acquired_tracks": domain_data.get("acquired_tracks", []),
+        "recommended_keywords": domain_data.get("recommended_keywords", []),
+        "completeness_score": validation["completeness_score"],
         "year_of_study":   year,
         "cgpa":            cgpa,
         "projects":        projects,
@@ -802,6 +825,8 @@ def parse_resume(file_path: str) -> dict:
             "has_experience": len(experience) > 0,
             "num_projects":   len(projects),
             "num_certs":      len(certifications),
+            "completeness":   validation["completeness_score"],
+            "domain":         domain_data["domain_name"],
         },
     }
 

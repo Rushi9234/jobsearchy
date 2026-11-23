@@ -73,6 +73,46 @@ PAGES_PER_KEYWORD      = 1      # Internshala pages per keyword
 FETCH_FULL_DESCRIPTION = False  # True = slower but better scoring
 
 
+def get_active_keywords(profile: dict = None, base_keywords: list = None) -> list:
+    """
+    Dynamically generates scraper search keywords by combining:
+    1. Candidate's domain recommended keywords (e.g. from cross-disciplinary transition tracks)
+    2. Candidate's verified profile skills (e.g. AWS, Power BI, Python, Cybersecurity, AutoCAD, Docker)
+    3. Essential base keywords as foundational fallback
+    Deduplicates and returns the top 20 most impactful keywords.
+    """
+    if base_keywords is None:
+        base_keywords = SCRAPE_KEYWORDS
+
+    seen = set()
+    active = []
+
+    def _add(kw: str):
+        if not kw or not isinstance(kw, str):
+            return
+        cleaned = kw.strip().lower()
+        if len(cleaned) >= 2 and cleaned not in seen:
+            seen.add(cleaned)
+            active.append(cleaned)
+
+    if profile:
+        # 1. Recommended domain keywords (e.g. AWS, Power BI, Cybersecurity for career-switchers)
+        for rk in profile.get("recommended_keywords", []):
+            _add(rk)
+
+        # 2. Candidate's verified skills
+        candidate_skills = profile.get("summary", {}).get("all_skills", []) or profile.get("skills", [])
+        for s in candidate_skills:
+            _add(s)
+
+    # 3. Base keywords fallback
+    for bk in base_keywords:
+        _add(bk)
+
+    # Return top 20 keywords for fast, targeted scraping
+    return active[:20]
+
+
 def run_pipeline(
     send_telegram: bool = True,
     send_email:    bool = True,
@@ -98,20 +138,23 @@ def run_pipeline(
         logger.error("No profile.json found. Run: python utils/resume_parser.py <resume.pdf>")
         return {"error": "no_profile"}
 
+    active_keywords = get_active_keywords(profile, SCRAPE_KEYWORDS)
+    logger.info("Dynamic scrape keywords (%d active): %s", len(active_keywords), ", ".join(active_keywords[:8]))
+
     # ── Step 3: Scrape all sources in parallel ────────────────────────────────
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     scraper_configs = [
-        ("Internshala", scrape_internshala, SCRAPE_KEYWORDS, "internship"),
-        ("LinkedIn",    scrape_linkedin,    SCRAPE_KEYWORDS, "job"),
-        ("Wellfound",   scrape_wellfound,   SCRAPE_KEYWORDS, "job"),
-        ("Unstop",      scrape_unstop,      SCRAPE_KEYWORDS, "hackathon"),
-        ("Devfolio",    scrape_devfolio,    SCRAPE_KEYWORDS, "hackathon"),
-        ("HackerEarth", scrape_hackerearth, SCRAPE_KEYWORDS, "hackathon"),
-        ("Naukri",      scrape_naukri,      SCRAPE_KEYWORDS, "job"),
+        ("Internshala", scrape_internshala, active_keywords, "internship"),
+        ("LinkedIn",    scrape_linkedin,    active_keywords, "job"),
+        ("Wellfound",   scrape_wellfound,   active_keywords, "job"),
+        ("Unstop",      scrape_unstop,      active_keywords, "hackathon"),
+        ("Devfolio",    scrape_devfolio,    active_keywords, "hackathon"),
+        ("HackerEarth", scrape_hackerearth, active_keywords, "hackathon"),
+        ("Naukri",      scrape_naukri,      active_keywords, "job"),
         ("Govt",        lambda **kw: scrape_govt(), None, "internship"),
-        ("PMIS",        lambda **kw: scrape_pmis(keywords=kw.get("keywords")), SCRAPE_KEYWORDS, "internship"),
-        ("OpenJobs",    lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), SCRAPE_KEYWORDS, "job"),
+        ("PMIS",        lambda **kw: scrape_pmis(keywords=kw.get("keywords")), active_keywords, "internship"),
+        ("OpenJobs",    lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), active_keywords, "job"),
     ]
 
     def _run(name, fn, kw, jtype):
