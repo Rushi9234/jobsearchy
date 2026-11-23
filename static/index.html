@@ -2097,17 +2097,32 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs,pipeline}){
   }, []);
 
   async function handleFile(file){
-    if(!file||!['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/msword'].includes(file.type)&&!file.name.match(/\.(pdf|docx|doc)$/i)){showToast('PDF only','error');return;}
+    if(!file)return;
+    if(file.size > 5 * 1024 * 1024){
+      showToast('Resume must be under 5MB','error');
+      return;
+    }
+    const ext = file.name ? file.name.split('.').pop().toLowerCase() : '';
+    if(!['pdf','docx'].includes(ext)){
+      showToast('PDF or DOCX only','error');
+      return;
+    }
     setUploading(true);
     try {
-      const fd=new FormData();fd.append('resume',file);
+      const fd=new FormData();
+      fd.append('resume',file);
       const res=await api.upload('/api/upload-resume',fd);
-      setUploading(false);
-      setProfile(res.profile);
-      showToast(`Resume parsed — ${fl(res.profile?.skills).length} skills found! Now click Find My Jobs`,'success');
+      if(res && res.profile){
+        setProfile(res.profile);
+        const skillCount = fl(res.profile.skills).length;
+        showToast(`Resume parsed — ${skillCount} skills found! Now click Find My Jobs`,'success');
+      } else {
+        showToast(res?.error || 'Failed to parse resume','error');
+      }
     } catch(err) {
-      setUploading(false);
       showToast(err.message || 'Upload failed', 'error');
+    } finally {
+      setUploading(false);
     }
   }
 
@@ -2136,7 +2151,7 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs,pipeline}){
           onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)}
           onDrop={e=>{e.preventDefault();setDrag(false);handleFile(e.dataTransfer.files[0])}}
           onClick={()=>fileRef.current.click()}>
-          <input ref={fileRef} type="file" accept=".pdf,.docx,.doc" hidden onChange={e=>handleFile(e.target.files[0])}/>
+          <input ref={fileRef} type="file" accept=".pdf,.docx" hidden onChange={e=>handleFile(e.target.files[0])}/>
           {uploading?(
             <div className="scan-wrap">
               <div className="scan-line"/>
@@ -2151,7 +2166,7 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs,pipeline}){
                 {profile?'Re-upload resume':'Drop your resume here'}
               </div>
               <div style={{fontSize:13,color:'var(--g400)',marginBottom:10}}>or click to browse files</div>
-              <span style={{background:'var(--g100)',color:'var(--g500)',fontSize:11,padding:'3px 12px',borderRadius:99,border:'1px solid var(--g200)'}}>PDF, DOCX, DOC · Max 5MB</span>
+              <span style={{background:'var(--g100)',color:'var(--g500)',fontSize:11,padding:'3px 12px',borderRadius:99,border:'1px solid var(--g200)'}}>PDF, DOCX · Max 5MB</span>
             </>
           )}
         </div>

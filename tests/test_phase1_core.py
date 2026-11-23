@@ -803,6 +803,25 @@ class TestPhase1Core(unittest.TestCase):
         self.assertNotIn("const iv=setInterval(async()=>{\n        try {\n          const s=await api.get('/api/pipeline-status');\n          if(s&&!s.running)", html)
         self.assertNotIn("setInterval(async()=>{\n      const s=await api.get('/api/pipeline-status');\n      if(s&&!s.error) setStatus(s);\n    },1500)", html)
 
+    def test_upload_validation_and_finally_f3(self):
+        # F3: handleFile checks size <= 5MB and extension before sending, resets uploading in finally, and safely reads skills
+        with open("static/index.html", "r", encoding="utf-8") as f:
+            html = f.read()
+
+        # 1. 5MB client-side check
+        self.assertIn("file.size > 5 * 1024 * 1024", html)
+        self.assertIn("showToast('Resume must be under 5MB','error')", html)
+
+        # 2. Extension check
+        self.assertIn("!['pdf','docx'].includes(ext)", html)
+        self.assertIn("showToast('PDF or DOCX only','error')", html)
+
+        # 3. Reset in finally block
+        self.assertIn("finally {\n      setUploading(false);\n    }", html)
+
+        # 4. Safe access to profile
+        self.assertIn("if(res && res.profile)", html)
+
 
 if __name__ == "__main__":
     unittest.main()
