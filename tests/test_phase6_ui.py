@@ -50,7 +50,10 @@ class TestPhase6ThemesAndDesign(unittest.TestCase):
     def test_theme_persistence_and_anti_fouc(self):
         """Verifies localStorage persistence and early execution script to avoid FOUC."""
         self.assertIn("localStorage.getItem('jobsearchy_theme')", self.index_html)
-        self.assertIn("localStorage.setItem('jobsearchy_theme'", self.index_html)
+        self.assertTrue(
+            "localStorage.setItem('jobsearchy_theme'" in self.index_html
+            or "safeSetStorage('jobsearchy_theme'" in self.index_html
+        )
         self.assertIn("document.documentElement.setAttribute('data-theme'", self.index_html)
 
     def test_card_contrast_and_separation(self):
@@ -170,6 +173,21 @@ class TestPhase6LiveEndpoints(unittest.TestCase):
             data = json.loads(res.data)
             self.assertIn('reply', data)
             self.assertGreater(len(data['reply']), 10)
+
+    def test_t3_license_and_readme_consistency(self):
+        """T3: Verify LICENSE exists with MIT copyright and README matches 8 active platforms."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        license_path = os.path.join(root, 'LICENSE')
+        readme_path = os.path.join(root, 'README.md')
+        self.assertTrue(os.path.exists(license_path), "LICENSE file must exist")
+        with open(license_path, 'r', encoding='utf-8') as f:
+            lic = f.read()
+        self.assertIn("MIT License", lic)
+        self.assertIn("Copyright (c) 2026 Rushikesh", lic)
+        with open(readme_path, 'r', encoding='utf-8') as f:
+            readme = f.read()
+        self.assertIn("8 active platforms", readme)
+        self.assertNotIn("9 sources", readme)
 
 
 if __name__ == '__main__':

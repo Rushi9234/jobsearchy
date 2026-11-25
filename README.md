@@ -94,7 +94,7 @@ Resume (PDF/DOCX) or ⚡ Demo Profile
 [Resume Parser] ───► profile.json (Skills, Education, Experience)
          │
          ▼
-[Parallel Scraping Engine] ───► 9 sources (LinkedIn, Internshala, PMIS, Unstop, etc.)
+[Parallel Scraping Engine] ───► 8 active platforms (LinkedIn, Internshala, PMIS, Unstop, Devfolio, HackerEarth, OpenJobs, Govt)
          │                      (Filtered by active Search Range: Today / 7d / 30d)
          ▼
 [Strict Classification & Anti-Spam] ───► Discards spam, validates real govt entities
@@ -163,10 +163,13 @@ docker run -p 5000:5000 --env-file searchy.env jobsearchy
 
 ## 🧪 Testing
 
-JobSearchy comes with a comprehensive automated test suite covering all endpoints, parsers, scrapers, and AI matching:
+JobSearchy comes with a comprehensive automated test suite (135+ tests) covering security, endpoints, parsers, scrapers, and AI matching:
 
 ```bash
-# Run full unit test discover
+# Run pytest suite (excluding live network scrapers)
+pytest -m "not network"
+
+# Or run unittest discover
 python -m unittest discover tests -v
 ```
 
