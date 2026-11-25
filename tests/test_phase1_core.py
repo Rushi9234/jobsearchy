@@ -1010,6 +1010,32 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("HEALTHCHECK", df)
         self.assertIn("/healthz", df)
 
+    def test_deploy_configs_and_env_example_t5(self):
+        """T5: Verify redundant deploy configs are archived and searchy.env.example documents all env vars."""
+        for archived in ("railway.toml", "vercel.json", "nixpacks.toml"):
+            self.assertFalse((ROOT / archived).exists(), f"{archived} should not be in root")
+            self.assertTrue((ROOT / "deploy" / "archive" / archived).exists(), f"{archived} should be in deploy/archive")
+
+        self.assertTrue((ROOT / "render.yaml").exists())
+        self.assertTrue((ROOT / "Dockerfile").exists())
+
+        env_example = (ROOT / "searchy.env.example").read_text(encoding="utf-8")
+        required_vars = [
+            "ADMIN_TOKEN",
+            "DIGEST_TO",
+            "MAIL_FROM",
+            "SEARCHY_DB",
+            "FLASK_DEBUG",
+            "PORT",
+            "RESEND_API_KEY",
+            "TURSO_DATABASE_URL",
+            "TURSO_AUTH_TOKEN",
+            "GEMINI_API_KEY",
+            "GROQ_API_KEY",
+        ]
+        for var in required_vars:
+            self.assertIn(f"{var}=", env_example, f"{var} missing from searchy.env.example")
+
 
 if __name__ == "__main__":
     unittest.main()
