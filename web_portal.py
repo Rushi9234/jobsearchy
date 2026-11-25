@@ -242,6 +242,17 @@ def _rescore_all_jobs(profile: dict):
 
 
 # ── Serve frontend ────────────────────────────────────────────────────────────
+@app.route("/healthz", methods=["GET"])
+def healthz():
+    try:
+        with get_conn() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return jsonify({"ok": True}), 200
+    except Exception as e:
+        logger.error(f"[Healthz] DB check failed: {e}")
+        return jsonify({"ok": False, "error": "unhealthy"}), 500
+
+
 @app.route("/")
 def index():
     return send_from_directory("static", "index.html")

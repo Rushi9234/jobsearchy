@@ -993,6 +993,23 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("markers =", ini_content)
         self.assertIn("network:", ini_content)
 
+    def test_healthz_and_dockerfile_hardening_t4(self):
+        """T4: Verify /healthz endpoint executes DB SELECT 1 and Dockerfile sets non-root USER + HEALTHCHECK."""
+        import web_portal
+        client = web_portal.app.test_client()
+        resp = client.get("/healthz")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+
+        dockerfile_path = ROOT / "Dockerfile"
+        self.assertTrue(dockerfile_path.exists())
+        df = dockerfile_path.read_text(encoding="utf-8")
+        self.assertIn("adduser --system", df)
+        self.assertIn("USER app", df)
+        self.assertIn("HEALTHCHECK", df)
+        self.assertIn("/healthz", df)
+
 
 if __name__ == "__main__":
     unittest.main()
