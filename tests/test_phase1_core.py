@@ -1036,6 +1036,24 @@ class TestPhase1Core(unittest.TestCase):
         for var in required_vars:
             self.assertIn(f"{var}=", env_example, f"{var} missing from searchy.env.example")
 
+    def test_pinned_requirements_and_ci_audit_t6(self):
+        """T6: Verify requirements.txt is pinned with ==, includes python-docx, drops unused deps, and CI runs pip-audit."""
+        reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        non_empty = [line.strip() for line in reqs if line.strip() and not line.strip().startswith("#")]
+        self.assertGreater(len(non_empty), 10)
+        for line in non_empty:
+            pkg_part = line.split(";")[0].strip()
+            self.assertIn("==", pkg_part, f"Dependency not pinned with ==: {line}")
+
+        joined = "\n".join(non_empty)
+        self.assertIn("python-docx==", joined)
+        for unused in ("pandas", "plotly", "lxml"):
+            self.assertNotIn(unused, joined.lower(), f"Unused dependency {unused} should be removed")
+
+        ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("pip-audit -r requirements.txt", ci_yml)
+        self.assertIn('pytest -m "not network"', ci_yml)
+
 
 if __name__ == "__main__":
     unittest.main()
