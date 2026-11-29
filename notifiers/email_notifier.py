@@ -32,13 +32,18 @@ def _get_config() -> dict:
                     k, v = line.split("=", 1)
                     os.environ.setdefault(k.strip(), v.strip())
 
+    try:
+        smtp_port = int(os.getenv("SMTP_PORT", "465"))
+    except ValueError:
+        smtp_port = 465
+
     cfg = {
         "resend_api_key":  os.getenv("RESEND_API_KEY", "").strip(),
         "sender_email":    os.getenv("MAIL_FROM") or os.getenv("EMAIL_SENDER"),
         "sender_password": os.getenv("MAIL_PASS") or os.getenv("EMAIL_PASSWORD"),
         "recipient_email": os.getenv("MAIL_TO") or os.getenv("EMAIL_RECIPIENT"),
         "smtp_host":       os.getenv("SMTP_HOST", "smtp.gmail.com"),
-        "smtp_port":       int(os.getenv("SMTP_PORT", "465")),
+        "smtp_port":       smtp_port,
     }
 
     return cfg
@@ -73,8 +78,8 @@ def _job_card(job: dict) -> str:
     location = html.escape(str(job.get("location") or "India"))
     title    = html.escape(str(job.get("title", "Opportunity")))
     company  = html.escape(str(job.get("company", "Company")))
-    raw_url  = str(job.get("url", "#"))
-    url      = html.escape(raw_url) if raw_url.startswith("http") else "#"
+    raw_url  = str(job.get("url", "#")).strip()
+    url      = html.escape(raw_url) if raw_url.lower().startswith(("http://", "https://")) else "#"
 
     tags_html = "".join(
         f'<span style="display:inline-block;background:#f0f9ff;color:#0369a1;'
@@ -464,7 +469,13 @@ def send_daily_digest(
         logger.error("[Email] Missing MAIL_FROM, MAIL_PASS or MAIL_TO in environment")
         return EmailResult(ok=False, sent=0, reason="missing credentials")
 
-    first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
+    rec = str(cfg["recipient_email"])
+    if "\r" in rec or "\n" in rec or "," in rec or "@" not in rec:
+        logger.error("[Email] Invalid recipient address rejected")
+        return EmailResult(ok=False, sent=0, reason="invalid recipient")
+
+    safe_user = str(user_name or "").replace("\r", "").replace("\n", "")
+    first_name = safe_user.split()[0] if safe_user and safe_user != "there" else "there"
     top_score  = max((j.get("match_score",0) for j in jobs), default=0)
     subject    = f"JobSearchy — Hey {first_name} — {len(jobs)} opportunities found! Top score: {int(top_score)}/100"
 

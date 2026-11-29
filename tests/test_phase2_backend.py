@@ -151,6 +151,39 @@ class TestPhase2Backend(unittest.TestCase):
                 )
                 self.assertEqual(resp2.status_code, 200)
 
+    def test_notifier_header_injection_and_telegram_timeouts_fix5(self):
+        import asyncio
+        from notifiers.email_notifier import send_daily_digest, _job_card, _get_config
+        from notifiers import telegram_notifier
+
+        # 1. Invalid SMTP_PORT falls back to 465
+        with patch.dict(os.environ, {"SMTP_PORT": "not-a-port"}):
+            self.assertEqual(_get_config()["smtp_port"], 465)
+
+        # 2. Strict URL scheme check in _job_card
+        card_html = _job_card({"title": "SWE", "company": "Acme", "url": "httpfoo:alert(1)"})
+        self.assertNotIn("httpfoo:", card_html)
+        self.assertIn('href="#"', card_html)
+
+        # 3. CRLF recipient injection rejected
+        with patch.dict(os.environ, {"MAIL_FROM": "noreply@example.com", "MAIL_PASS": "x", "MAIL_TO": "a@b.com"}):
+            res = send_daily_digest(
+                [{"title": "SWE", "company": "Acme", "match_score": 80}],
+                recipient_email="evil@b.com\r\nBcc: victim@c.com",
+            )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["reason"], "invalid recipient")
+
+        # 4. Telegram _send_async handles TimeoutError cleanly
+        class _FakeBot:
+            def __init__(self, token): pass
+            async def send_message(self, **kwargs):
+                raise asyncio.TimeoutError("timed out")
+
+        with patch.object(telegram_notifier, "Bot", _FakeBot):
+            ok = asyncio.run(telegram_notifier._send_async("tok", "123", "hi"))
+            self.assertFalse(ok)
+
 
 if __name__ == "__main__":
     unittest.main()
