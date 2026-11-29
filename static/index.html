@@ -928,9 +928,22 @@ function safeRemoveStorage(key) {
   } catch(e) {}
 }
 
+function getUserToken() {
+  let token = safeGetStorage('jobsearchy_user_token', '');
+  if (!token) {
+    token = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : 'u_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    safeSetStorage('jobsearchy_user_token', token);
+  }
+  return token;
+}
+
 const getAdminHeaders = (extra = {}) => {
-  const token = safeGetStorage('admin_token', '');
-  return token ? { ...extra, 'X-Admin-Token': token } : extra;
+  const adminToken = safeGetStorage('admin_token', '');
+  const userToken = getUserToken();
+  const base = { ...extra, 'X-User-Token': userToken };
+  return adminToken ? { ...base, 'X-Admin-Token': adminToken } : base;
 };
 
 async function apiFetch(url, opts = {}) {
@@ -1237,8 +1250,7 @@ function CareerGPSTab({profile}) {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const res = await fetch('/api/career-gps');
-      const json = await res.json();
+      const json = await api.get('/api/career-gps');
       setData(json);
     } catch (err) {
       console.error('Career GPS fetch error:', err);
@@ -1470,23 +1482,17 @@ function JobyChatbot({profile}) {
         text: m.text
       }));
 
-      const res = await fetch('/api/joby-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: finalText,
-          history: historyPayload
-        })
+      const data = await api.post('/api/joby-chat', {
+        message: finalText,
+        history: historyPayload
       });
-
-      const data = await res.json();
       const replyText = data.reply || "I couldn't process that query right now. Please try again.";
       setMessages(prev => [...prev, { sender: 'joby', text: replyText, model: data.model }]);
     } catch (err) {
       console.error('Joby chat error:', err);
       setMessages(prev => [...prev, {
         sender: 'joby',
-        text: "I encountered a network issue reaching the server. Please check your connection and try again."
+        text: err.message || "I encountered a network issue reaching the server. Please check your connection and try again."
       }]);
     } finally {
       setIsThinking(false);

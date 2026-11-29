@@ -1112,6 +1112,17 @@ class TestPhase1Core(unittest.TestCase):
         match_b = next(j for j in jobs_b if j.get("job_id") == f"d9_s2_{uid_hex}")
         self.assertGreater(match_a["match_score"], match_b["match_score"])
 
+    def test_frontend_user_token_and_unified_api_d9_step3(self):
+        """D9 Step 3: Verify index.html generates/persists X-User-Token and routes all calls through apiFetch."""
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function getUserToken()", html)
+        self.assertIn("jobsearchy_user_token", html)
+        self.assertIn("'X-User-Token': userToken", html)
+        # Ensure no raw fetch() calls outside apiFetch itself
+        import re
+        raw_fetches = re.findall(r"\bfetch\s*\(", html)
+        self.assertEqual(len(raw_fetches), 1, f"Expected only apiFetch to call fetch(), found {len(raw_fetches)}")
+
 
 if __name__ == "__main__":
     unittest.main()
