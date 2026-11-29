@@ -172,6 +172,13 @@ def guard_protected_routes():
         err = require_admin()
         if err:
             return err
+    if os.environ.get("ADMIN_TOKEN") and request.method in ("POST", "PATCH", "DELETE"):
+        if path.startswith("/api/tracker") or (
+            path.startswith("/api/jobs/") and path.endswith(("/save", "/hide", "/unhide"))
+        ):
+            err = require_admin()
+            if err:
+                return err
 
 
 @app.after_request
@@ -1353,9 +1360,11 @@ def create_tracker():
     data = request.get_json() or {}
     if not data.get("company") or not data.get("role"):
         return jsonify({"error": "company and role required"}), 400
+    raw_url = (data.get("url") or "").strip()
+    safe_tracker_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else ""
     entry_id = add_tracker_entry(
         company=data["company"], role=data["role"],
-        url=data.get("url", ""), stage=data.get("stage", "Applied"),
+        url=safe_tracker_url, stage=data.get("stage", "Applied"),
         note=data.get("note", "")
     )
     return jsonify({"success": True, "id": entry_id})

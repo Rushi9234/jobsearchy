@@ -346,6 +346,27 @@ def test_cdn_scripts_have_sri_and_crossorigin():
     assert html.count('integrity="sha384-') >= 3
     assert html.count('crossorigin="anonymous"') >= 3
 
+def test_mutating_tracker_and_job_routes_require_admin_when_configured(test_client, auth_env):
+    assert test_client.post("/api/tracker", json={"company": "Acme", "role": "SWE"}).status_code == 401
+    assert test_client.patch("/api/tracker/1", json={"stage": "Offer"}).status_code == 401
+    assert test_client.delete("/api/tracker/1").status_code == 401
+    assert test_client.post("/api/jobs/1/save").status_code == 401
+    assert test_client.post("/api/jobs/1/hide").status_code == 401
+    assert test_client.post("/api/jobs/1/unhide").status_code == 401
+
+def test_tracker_sanitizes_javascript_url(test_client, auth_env):
+    res = test_client.post(
+        "/api/tracker",
+        json={"company": "Acme", "role": "SWE", "url": "javascript:alert(1)"},
+        headers={"X-Admin-Token": auth_env},
+    )
+    assert res.status_code == 200
+    entry_id = res.get_json()["id"]
+    entries = test_client.get("/api/tracker").get_json()
+    created = next(e for e in entries if e["id"] == entry_id)
+    assert created["url"] == ""
+    test_client.delete(f"/api/tracker/{entry_id}", headers={"X-Admin-Token": auth_env})
+
 
 if __name__ == "__main__":
     unittest.main()
