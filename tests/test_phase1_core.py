@@ -1130,6 +1130,15 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("min-height: 44px;", html)
         self.assertIn("overflow-x: hidden;", html)
 
+    def test_frontend_bugfixes_and_dialogs_fix4(self):
+        """Fix 4: Verify hideExpired renders displayedHacks, App loads /api/profile on mount, unconditional hook, and dialog ARIA."""
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("displayedHacks.map", html)
+        self.assertNotIn("hackathons.map((h,i)=>", html)
+        self.assertIn("api.get('/api/profile')", html)
+        self.assertNotIn("pipeline || usePipeline()", html)
+        self.assertGreaterEqual(html.count('role="dialog" aria-modal="true"'), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
