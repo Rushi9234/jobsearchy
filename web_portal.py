@@ -93,6 +93,7 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 init_db()
 
 pipeline_status = {"running": False, "message": "Idle", "progress": 0}
+_pipeline_lock = threading.Lock()
 
 # Tracks background rescoring per user so the frontend can poll if it wants
 rescore_status = {"running": False, "done": 0, "total": 0, "message": "Idle"}
@@ -742,10 +743,21 @@ def run_pipeline():
     err = require_admin()
     if err:
         return err
-    if pipeline_status["running"]:
-        return jsonify({"error": "Pipeline already running"}), 400
-    data = request.get_json(silent=True) or {}
-    days = int(data.get("days", 7))
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
+    try:
+        days = safe_int(data.get("days"), default=7, lo=1, hi=90)
+    except ValueError:
+        return jsonify({"error": "invalid days"}), 400
+    with _pipeline_lock:
+        if pipeline_status.get("running"):
+            return jsonify({"error": "Pipeline already running"}), 409
+        pipeline_status["running"] = True
+        pipeline_status["message"] = "Starting pipeline..."
+        pipeline_status["progress"] = 1
     thread = threading.Thread(target=run_pipeline_thread, args=(days,), daemon=True)
     thread.start()
     return jsonify({"success": True, "message": "Pipeline started"})
@@ -919,7 +931,10 @@ def get_jobs():
     if sort_param not in ("score", "date"):
         return jsonify({"error": "invalid sort"}), 400
 
-    min_score    = request.args.get("min_score",    0,   type=int)
+    try:
+        min_score = safe_int(request.args.get("min_score"), default=0, lo=0, hi=100)
+    except ValueError:
+        return jsonify({"error": "invalid min_score"}), 400
     source       = request.args.get("source",       "")
     search       = request.args.get("search",       "")
     hide_expired = request.args.get("hide_expired", "1") == "1"
@@ -1002,7 +1017,10 @@ def get_jobs():
         logger.warning("[api/jobs] coverage computation failed: %s", e)
 
     # Coverage filter
-    min_cov = request.args.get("min_coverage", 0, type=int)
+    try:
+        min_cov = safe_int(request.args.get("min_coverage"), default=0, lo=0, hi=100)
+    except ValueError:
+        return jsonify({"error": "invalid min_coverage"}), 400
     if min_cov > 0:
         jobs = [j for j in jobs if j.get("coverage_pct", 0) >= min_cov]
 
@@ -1079,17 +1097,24 @@ def generate_pitch():
     if err:
         return err
 
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "invalid json body"}), 400
     for f in ("title", "company", "custom_role", "custom_company", "notes"):
         val = data.get(f)
         if val and isinstance(val, str) and len(val) > 500:
             return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
 
-    job_id = data.get("job_id")
-    title = data.get("title") or data.get("custom_role", "")
-    company = data.get("company") or data.get("custom_company", "")
-    desc = data.get("description", "")
-    tags = data.get("tags", [])
+    raw_job_id = data.get("job_id")
+    job_id = raw_job_id if isinstance(raw_job_id, (int, str)) else None
+    title = str(data.get("title") or data.get("custom_role") or "")
+    company = str(data.get("company") or data.get("custom_company") or "")
+    raw_desc = data.get("description")
+    desc = raw_desc[:4000] if isinstance(raw_desc, str) else ""
+    raw_tags = data.get("tags")
+    tags = [str(t) for t in raw_tags[:30]] if isinstance(raw_tags, list) else []
 
     if job_id:
         with get_conn() as conn:
@@ -1186,6 +1211,13 @@ Generate a tailored application pitch in STRICT JSON format:
     })
 
 
+def _csv_safe(val) -> str:
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 @app.route("/api/export-jobs-csv", methods=["GET"])
 def export_jobs_csv():
     """
@@ -1196,6 +1228,8 @@ def export_jobs_csv():
     from flask import Response
 
     export_type = request.args.get("type", "saved")  # 'saved' | 'tracker' | 'all'
+    if export_type not in ("saved", "tracker", "all"):
+        return jsonify({"error": "invalid export type"}), 400
     output = io.StringIO()
     writer = csv.writer(output)
 
@@ -1204,7 +1238,7 @@ def export_jobs_csv():
         with get_conn() as conn:
             rows = conn.execute("SELECT id, company, role, stage, applied_at, note, url FROM app_tracker ORDER BY id DESC").fetchall()
             for r in rows:
-                writer.writerow([r["id"], r["company"], r["role"], r["stage"], r["applied_at"], r["note"] or "", r["url"] or ""])
+                writer.writerow([r["id"], _csv_safe(r["company"]), _csv_safe(r["role"]), _csv_safe(r["stage"]), _csv_safe(r["applied_at"]), _csv_safe(r["note"] or ""), _csv_safe(r["url"] or "")])
         filename = "JobSearchy_Applications_Tracker.csv"
     else:
         writer.writerow(["Title", "Company", "Location", "Match Score (%)", "Source", "Duration", "Stipend", "URL", "Date Scraped"])
@@ -1214,7 +1248,7 @@ def export_jobs_csv():
             else:
                 rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs ORDER BY match_score DESC LIMIT 500").fetchall()
             for r in rows:
-                writer.writerow([r["title"], r["company"] or "", r["location"] or "", round(r["match_score"] or 0), r["source"], r["duration"] or "", r["stipend"] or "", r["url"], r["scraped_at"] or ""])
+                writer.writerow([_csv_safe(r["title"]), _csv_safe(r["company"] or ""), _csv_safe(r["location"] or ""), round(r["match_score"] or 0), _csv_safe(r["source"]), _csv_safe(r["duration"] or ""), _csv_safe(r["stipend"] or ""), _csv_safe(r["url"]), _csv_safe(r["scraped_at"] or "")])
         filename = f"JobSearchy_{export_type.capitalize()}_Jobs.csv"
 
     output.seek(0)
@@ -1227,7 +1261,10 @@ def export_jobs_csv():
 
 @app.route("/api/jobs/top", methods=["GET"])
 def get_top():
-    limit = request.args.get("limit", 20, type=int)
+    try:
+        limit = safe_int(request.args.get("limit"), default=20, lo=1, hi=100)
+    except ValueError:
+        return jsonify({"error": "invalid limit"}), 400
     return jsonify(get_top_jobs(limit=limit))
 
 
@@ -1358,25 +1395,34 @@ def get_tracker():
 
 @app.route("/api/tracker", methods=["POST"])
 def create_tracker():
-    data = request.get_json() or {}
-    if not data.get("company") or not data.get("role"):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
+    company = data.get("company")
+    role = data.get("role")
+    if not isinstance(company, str) or not company.strip() or not isinstance(role, str) or not role.strip():
         return jsonify({"error": "company and role required"}), 400
-    raw_url = (data.get("url") or "").strip()
+    raw_url = data.get("url")
+    raw_url = raw_url.strip() if isinstance(raw_url, str) else ""
     safe_tracker_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else ""
+    stage = data.get("stage") if isinstance(data.get("stage"), str) and data.get("stage").strip() else "Applied"
+    note = data.get("note") if isinstance(data.get("note"), str) else ""
     entry_id = add_tracker_entry(
-        company=data["company"], role=data["role"],
-        url=safe_tracker_url, stage=data.get("stage", "Applied"),
-        note=data.get("note", "")
+        company=company.strip()[:200], role=role.strip()[:200],
+        url=safe_tracker_url, stage=stage.strip()[:50],
+        note=note[:1000]
     )
     return jsonify({"success": True, "id": entry_id})
 
 @app.route("/api/tracker/<int:entry_id>", methods=["PATCH"])
 def update_tracker(entry_id):
-    data  = request.get_json() or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
     stage = data.get("stage")
-    if not stage:
+    if not isinstance(stage, str) or not stage.strip():
         return jsonify({"error": "stage required"}), 400
-    update_tracker_stage(entry_id, stage)
+    update_tracker_stage(entry_id, stage.strip()[:50])
     return jsonify({"success": True})
 
 @app.route("/api/tracker/<int:entry_id>", methods=["DELETE"])
@@ -1388,8 +1434,15 @@ def delete_tracker(entry_id):
 # ── WhatsApp share ────────────────────────────────────────────────────────────
 @app.route("/api/whatsapp-share", methods=["POST"])
 def whatsapp_share():
-    data  = request.get_json() or {}
-    phone = data.get("phone", "").strip().replace(" ", "").replace("-", "")
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
+    raw_phone = data.get("phone")
+    phone = str(raw_phone).strip().replace(" ", "").replace("-", "") if raw_phone is not None else ""
+    if phone and not re.match(r"^\+?\d{7,15}$", phone):
+        return jsonify({"error": "invalid phone number"}), 400
     jobs  = get_top_jobs(limit=5)
     if not jobs:
         return jsonify({"error": "No top jobs to share"}), 400
@@ -1420,7 +1473,8 @@ def pipeline_reset():
     if err:
         return err
     global pipeline_status
-    pipeline_status = {"running": False, "message": "Reset by user.", "progress": 0}
+    with _pipeline_lock:
+        pipeline_status = {"running": False, "message": "Reset by user.", "progress": 0}
     return jsonify({"success": True})
 
 

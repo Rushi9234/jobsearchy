@@ -399,6 +399,42 @@ def test_db_union_type_hints_and_upload_cleanup_no_error_leak(test_client, auth_
     after_files = set(p.name for p in upload_dir.glob("*")) if upload_dir.exists() else set()
     assert after_files == before_files
 
+def test_input_validation_csv_formula_and_pipeline_lock_fix2(test_client, auth_env):
+    import web_portal
+
+    # Non-integer query/body params return 400, never 500
+    assert test_client.get("/api/jobs?min_score=abc").status_code == 400
+    assert test_client.get("/api/jobs?min_coverage=abc").status_code == 400
+    assert test_client.get("/api/jobs/top?limit=abc").status_code == 400
+    assert test_client.post(
+        "/api/run-pipeline",
+        json={"days": "abc"},
+        headers={"X-Admin-Token": auth_env},
+    ).status_code == 400
+
+    # Pipeline lock rejects concurrent run with 409
+    with web_portal._pipeline_lock:
+        web_portal.pipeline_status["running"] = True
+    try:
+        res_conflict = test_client.post(
+            "/api/run-pipeline",
+            json={"days": 7},
+            headers={"X-Admin-Token": auth_env},
+        )
+        assert res_conflict.status_code == 409
+    finally:
+        with web_portal._pipeline_lock:
+            web_portal.pipeline_status["running"] = False
+
+    # CSV export allowlist & formula neutralization
+    assert test_client.get("/api/export-jobs-csv?type=../../etc").status_code == 400
+    assert web_portal._csv_safe("=HYPERLINK(\"http://evil\")").startswith("'")
+    assert web_portal._csv_safe("+1+1").startswith("'")
+    assert web_portal._csv_safe("Normal Title") == "Normal Title"
+
+    # WhatsApp share rejects invalid phone
+    assert test_client.post("/api/whatsapp-share", json={"phone": "not-a-phone!"}).status_code == 400
+
 
 if __name__ == "__main__":
     unittest.main()
