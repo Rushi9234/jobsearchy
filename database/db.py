@@ -357,6 +357,58 @@ def get_user_job_score(user_id: int, job_id: str, db_path: Optional[str] = None)
         return None
 
 
+def save_user_job_scores_batch(
+    user_id: int,
+    rows: list[tuple[str, float, Optional[dict]]],
+    db_path: Optional[str] = None,
+) -> None:
+    """Batch upserts user-specific match scores and explanations in one transaction."""
+    if not rows:
+        return
+    payload = [
+        (user_id, str(job_id), score, json.dumps(exp) if exp else None)
+        for job_id, score, exp in rows
+    ]
+    with get_conn(db_path) as conn:
+        conn.executemany("""
+            INSERT INTO job_scores (user_id, job_id, score, explanation_json, updated_at)
+            VALUES (?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(user_id, job_id) DO UPDATE SET
+                score = excluded.score,
+                explanation_json = excluded.explanation_json,
+                updated_at = excluded.updated_at
+        """, payload)
+
+
+def get_user_job_scores_map(
+    user_id: int,
+    job_ids: list[str],
+    db_path: Optional[str] = None,
+) -> dict[str, dict]:
+    """Fetches a mapping of job_id -> {score, explanation} for a user."""
+    if not job_ids:
+        return {}
+    out: dict[str, dict] = {}
+    str_ids = [str(jid) for jid in job_ids]
+    with get_conn(db_path) as conn:
+        for i in range(0, len(str_ids), 500):
+            chunk = str_ids[i:i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT job_id, score, explanation_json FROM job_scores WHERE user_id = ? AND job_id IN ({placeholders})",
+                [user_id] + chunk,
+            ).fetchall()
+            for r in rows:
+                entry = {"score": r[1], "explanation": None}
+                if r[2]:
+                    try:
+                        entry["explanation"] = json.loads(r[2])
+                    except Exception:
+                        pass
+                out[str(r[0])] = entry
+    return out
+
+
 FILTER_VERSION = 1
 
 

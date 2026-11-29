@@ -1054,6 +1054,64 @@ class TestPhase1Core(unittest.TestCase):
         self.assertIn("pip-audit -r requirements.txt", ci_yml)
         self.assertIn('pytest -m "not network"', ci_yml)
 
+    def test_multi_user_profiles_and_scores_d9_step2(self):
+        """D9 Step 2: Two distinct X-User-Token callers store independent profiles and see different scores on the same job."""
+        import os
+        from unittest.mock import patch
+        import uuid
+        import web_portal
+        from database.db import get_or_create_user, insert_job
+
+        uid_hex = uuid.uuid4().hex[:8]
+        insert_job({
+            "job_id": f"d9_s2_{uid_hex}",
+            "title": "Rust & Kubernetes Systems Engineer",
+            "company": "CloudInfra Corp",
+            "url": f"https://example.com/jobs/{uid_hex}",
+            "source": "linkedin",
+            "description": "Looking for Rust, Kubernetes, Docker, and Linux systems engineering experience.",
+            "tags": ["rust", "kubernetes", "docker"],
+            "match_score": 10.0,
+        })
+
+        user_a = get_or_create_user(f"tok_alpha_{uid_hex}")
+        user_b = get_or_create_user(f"tok_beta_{uid_hex}")
+
+        profile_a = {
+            "name": "Alice Rust",
+            "skills": ["rust", "kubernetes", "docker"],
+            "summary": {"all_skills": ["rust", "kubernetes", "docker"]},
+            "education": {"degree": "B.Tech"},
+        }
+        profile_b = {
+            "name": "Bob Accounting",
+            "skills": ["tally", "excel", "bookkeeping"],
+            "summary": {"all_skills": ["tally", "excel", "bookkeeping"]},
+            "education": {"degree": "B.Com"},
+        }
+
+        web_portal._save_active_profile(profile_a, user_id=user_a["id"])
+        web_portal._save_active_profile(profile_b, user_id=user_b["id"])
+
+        web_portal._rescore_all_jobs(profile_a, user_id=user_a["id"])
+        web_portal._rescore_all_jobs(profile_b, user_id=user_b["id"])
+
+        client = web_portal.app.test_client()
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "adm-d9"}):
+            res_prof_a = client.get("/api/profile", headers={"X-Admin-Token": "adm-d9", "X-User-Token": user_a["token"]})
+            res_prof_b = client.get("/api/profile", headers={"X-Admin-Token": "adm-d9", "X-User-Token": user_b["token"]})
+            self.assertEqual(res_prof_a.status_code, 200)
+            self.assertEqual(res_prof_b.status_code, 200)
+            self.assertEqual(res_prof_a.get_json()["name"], "Alice Rust")
+            self.assertEqual(res_prof_b.get_json()["name"], "Bob Accounting")
+
+        jobs_a = client.get("/api/jobs?limit=50", headers={"X-User-Token": user_a["token"]}).get_json()
+        jobs_b = client.get("/api/jobs?limit=50", headers={"X-User-Token": user_b["token"]}).get_json()
+
+        match_a = next(j for j in jobs_a if j.get("job_id") == f"d9_s2_{uid_hex}")
+        match_b = next(j for j in jobs_b if j.get("job_id") == f"d9_s2_{uid_hex}")
+        self.assertGreater(match_a["match_score"], match_b["match_score"])
+
 
 if __name__ == "__main__":
     unittest.main()

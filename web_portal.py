@@ -36,7 +36,9 @@ from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
     toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
-    get_job_by_id, safe_int, record_feedback, unhide_job
+    get_job_by_id, safe_int, record_feedback, unhide_job,
+    get_or_create_user, save_user_profile, get_user_profile,
+    save_user_job_score, get_user_job_score, save_user_job_scores_batch, get_user_job_scores_map
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
 from scrapers.company_scraper import scrape_linkedin
@@ -92,8 +94,34 @@ init_db()
 
 pipeline_status = {"running": False, "message": "Idle", "progress": 0}
 
-# Tracks background rescoring so the frontend can poll if it wants
+# Tracks background rescoring per user so the frontend can poll if it wants
 rescore_status = {"running": False, "done": 0, "total": 0, "message": "Idle"}
+_user_rescore_status = {}
+_rescore_lock = threading.Lock()
+
+
+def _get_current_user() -> dict:
+    """Resolve current user from X-User-Token header or user_token cookie, else 'default'."""
+    token = ""
+    try:
+        token = (request.headers.get("X-User-Token") or request.cookies.get("user_token") or "").strip()
+    except RuntimeError:
+        token = ""
+    if not token:
+        token = "default"
+    return get_or_create_user(token)
+
+
+def _get_user_rescore_status(user_id: int) -> dict:
+    with _rescore_lock:
+        return dict(_user_rescore_status.get(user_id, {"running": False, "done": 0, "total": 0, "message": "Idle"}))
+
+
+def _set_user_rescore_status(user_id: int, status: dict) -> None:
+    global rescore_status
+    with _rescore_lock:
+        _user_rescore_status[user_id] = status
+        rescore_status = status
 
 # Rate limiting for sensitive operations
 _digest_call_timestamps = []
@@ -162,18 +190,13 @@ def flatten_skills(skills):
     return []
 
 
-def _rescore_all_jobs(profile: dict):
+def _rescore_all_jobs(profile: dict, user_id: int = None):
     """
-    Rescore every job in DB against a new profile.
-
-    NOTE: This is now called in a BACKGROUND THREAD (not inline) so it can't
-    kill the gunicorn worker on slow/low-memory free tiers like Render.
-
-    We also process jobs in batches of 500 to keep memory use bounded even
-    when the DB grows to tens of thousands of rows.
+    Rescore every job in DB against a user's profile.
+    Stores per-user scores in job_scores, and updates shared jobs.match_score for the default user.
     """
-    global rescore_status
-    BATCH_SIZE = 500
+    uid = user_id if user_id is not None else get_or_create_user("default")["id"]
+    is_default = (user_id is None) or (get_or_create_user("default")["id"] == uid)
 
     try:
         with get_conn() as conn:
@@ -181,10 +204,10 @@ def _rescore_all_jobs(profile: dict):
             cur.execute("SELECT COUNT(*) FROM jobs")
             total = cur.fetchone()[0] or 0
 
-            rescore_status = {"running": True, "done": 0, "total": total, "message": "Starting rescore..."}
+            _set_user_rescore_status(uid, {"running": True, "done": 0, "total": total, "message": "Starting rescore..."})
 
             if total == 0:
-                rescore_status = {"running": False, "done": 0, "total": 0, "message": "No jobs to rescore"}
+                _set_user_rescore_status(uid, {"running": False, "done": 0, "total": 0, "message": "No jobs to rescore"})
                 return 0
 
             last_id = 0
@@ -214,30 +237,37 @@ def _rescore_all_jobs(profile: dict):
                     })
 
                 scored = batch_score(profile, job_list)
-                update_rows = [(job.get("match_score", 0), job["id"]) for job in scored]
-                cur.executemany("UPDATE jobs SET match_score=? WHERE id=?", update_rows)
-                conn.commit()
+                user_score_rows = [
+                    (str(job["id"]), float(job.get("match_score", 0)), job.get("breakdown"))
+                    for job in scored
+                ]
+                save_user_job_scores_batch(uid, user_score_rows)
+
+                if is_default:
+                    update_rows = [(job.get("match_score", 0), job["id"]) for job in scored]
+                    cur.executemany("UPDATE jobs SET match_score=? WHERE id=?", update_rows)
+                    conn.commit()
 
                 rescored_count += len(scored)
-                rescore_status = {
+                _set_user_rescore_status(uid, {
                     "running": True,
                     "done": rescored_count,
                     "total": total,
                     "message": f"Rescored {rescored_count}/{total}...",
-                }
+                })
 
-        print(f"[Upload] Rescored {rescored_count} jobs for {profile.get('name')}")
-        rescore_status = {
+        print(f"[Upload] Rescored {rescored_count} jobs for {profile.get('name')} (user_id={uid})")
+        _set_user_rescore_status(uid, {
             "running": False,
             "done": rescored_count,
             "total": total,
             "message": f"Done — rescored {rescored_count} jobs.",
-        }
+        })
         return rescored_count
 
     except Exception as e:
         print(f"[Upload] Rescore error: {e}")
-        rescore_status = {"running": False, "done": 0, "total": 0, "message": f"Error: {e}"}
+        _set_user_rescore_status(uid, {"running": False, "done": 0, "total": 0, "message": f"Error: {e}"})
         return 0
 
 
@@ -322,15 +352,14 @@ def upload_resume():
             profile["skills"] = flat
             profile.setdefault("summary", {})["all_skills"] = flat
 
-        with open("profile.json", "w") as f:
-            json.dump(profile, f, indent=2)
+        user = _get_current_user()
+        _save_active_profile(profile, user_id=user["id"])
 
         # ── Kick off rescoring in the BACKGROUND (don't block the response) ──
-        # This was the cause of the Render OOM + WORKER TIMEOUT crashes.
-        if not rescore_status.get("running"):
+        if not _get_user_rescore_status(user["id"]).get("running"):
             threading.Thread(
                 target=_rescore_all_jobs,
-                args=(profile,),
+                args=(profile, user["id"]),
                 daemon=True,
             ).start()
 
@@ -356,18 +385,31 @@ def upload_resume():
 @app.route("/api/rescore-status", methods=["GET"])
 def get_rescore_status():
     """Frontend can poll this if it wants to show a 'rescoring X/Y' indicator."""
-    return jsonify(rescore_status)
+    user = _get_current_user()
+    return jsonify(_get_user_rescore_status(user["id"]))
 
 
-def _get_active_profile() -> dict:
-    if os.path.exists("profile.json"):
+def _get_active_profile(user_id: int = None) -> dict:
+    user = {"id": user_id, "token": None} if user_id is not None else _get_current_user()
+    profile = get_user_profile(user["id"])
+    if profile:
+        return profile
+    # One-time migration fallback for legacy default single-user profile.json
+    if (user.get("token") in (None, "default")) and os.path.exists("profile.json"):
         try:
             with open("profile.json", "r", encoding="utf-8") as f:
-                return json.load(f)
+                legacy = json.load(f)
+            if isinstance(legacy, dict) and legacy:
+                save_user_profile(user["id"], legacy)
+                return legacy
         except Exception as e:
-            logger.warning(f"Failed to read profile.json: {e}")
-            return {}
+            logger.warning(f"Failed to read legacy profile.json: {e}")
     return {}
+
+
+def _save_active_profile(profile: dict, user_id: int = None) -> None:
+    uid = user_id if user_id is not None else _get_current_user()["id"]
+    save_user_profile(uid, profile)
 
 
 # ── Get profile ───────────────────────────────────────────────────────────────
@@ -532,13 +574,10 @@ def run_pipeline_thread(days=7):
 
     pipeline_status = {"run_id": run_id, "running": True, "message": "Loading profile...", "progress": 5}
     try:
-        if not os.path.exists("profile.json"):
+        profile = _get_active_profile()
+        if not profile:
             pipeline_status = {"run_id": run_id, "running": False, "message": "Upload resume first!", "progress": 0}
             return
-
-
-        with open("profile.json") as f:
-            profile = json.load(f)
 
         # PERSONALIZED keywords from user's actual skills + domain
         keywords = _build_personalized_keywords(profile, max_keywords=6)
@@ -904,6 +943,18 @@ def get_jobs():
 
     jobs = classified_jobs
 
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    try:
+        user_scores = get_user_job_scores_map(user["id"], [str(j.get("id")) for j in jobs if j.get("id") is not None])
+        for j in jobs:
+            us = user_scores.get(str(j.get("id")))
+            if us is not None:
+                j["score"] = us["score"]
+                j["match_score"] = us["score"]
+    except Exception as e:
+        logger.warning("[api/jobs] per-user score overlay failed: %s", e)
+
     if job_type and job_type != "all":
         jobs = [j for j in jobs if j.get("job_type", "") == job_type]
 
@@ -916,11 +967,9 @@ def get_jobs():
         jobs = [j for j in jobs if s in (j.get("title",   "") or "").lower()
                                 or s in (j.get("company", "") or "").lower()]
 
-    # ── Coverage score (Rushi's idea) — computed on-the-fly ─────────────────
+    # ── Coverage score — computed on-the-fly for active user's profile ─────
     try:
-        if os.path.exists("profile.json"):
-            with open("profile.json") as f:
-                profile = json.load(f)
+        if profile:
             profile_skills = (
                 profile.get("summary", {}).get("all_skills")
                 or flatten_skills(profile.get("skills", []))
@@ -972,7 +1021,8 @@ def get_job_coverage(job_id):
 @app.route("/api/job-fit-breakdown/<job_id>", methods=["GET"])
 def job_fit_breakdown(job_id):
     """Returns detailed skill fit breakdown (matched vs gaps) for a single job."""
-    profile = _get_active_profile()
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
     profile_skills = (
         profile.get("summary", {}).get("all_skills")
         or flatten_skills(profile.get("skills", []))
@@ -983,11 +1033,13 @@ def job_fit_breakdown(job_id):
 
     cov = coverage_score(profile_skills, job)
     explanation = matcher_explain(profile, job)
+    user_sc = get_user_job_score(user["id"], str(job.get("id")))
+    display_score = round(user_sc["score"]) if user_sc else round(job.get("match_score") or 0)
     return jsonify({
         "job_id": job.get("id"),
         "title": job.get("title"),
         "company": job.get("company"),
-        "score": round(job.get("match_score") or 0),
+        "score": display_score,
         "coverage_pct": cov.get("coverage_pct", 0),
         "level": cov.get("level", "Moderate"),
         "fit_tier": cov.get("level", "Moderate Match"),
@@ -1246,13 +1298,7 @@ def send_digest():
         else:
             jobs = jobs[:50]
 
-        profile_data = {}
-        if os.path.exists("profile.json"):
-            try:
-                with open("profile.json", encoding="utf-8") as f:
-                    profile_data = json.load(f)
-            except Exception:
-                profile_data = {}
+        profile_data = _get_active_profile()
 
         user_name  = profile_data.get("name", "there")
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
@@ -1395,13 +1441,12 @@ def flashcards_for_profile():
     Returns flashcards for every skill in the user's profile.
     Each flashcard is cached, so repeat calls are instant and free.
     """
-    if not os.path.exists("profile.json"):
+    profile = _get_active_profile()
+    if not profile:
         return jsonify({"error": "No profile. Upload resume first."}), 400
     if not GEMINI_ENABLED:
         return jsonify({"error": "Gemini helper not available"}), 503
 
-    with open("profile.json") as f:
-        profile = json.load(f)
     skills = flatten_skills(profile.get("skills", []))
     try:
         limit = safe_int(request.args.get("limit"), default=15, lo=1, hi=100)
@@ -1424,16 +1469,19 @@ def explain_job_score(job_id):
     Returns a detailed breakdown of why a specific job got its match score,
     plus an AI-generated plain-English explanation.
     """
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-    with open("profile.json") as f:
-        profile = json.load(f)
 
     job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
 
     details = matcher_explain(profile, job)
+    user_sc = get_user_job_score(user["id"], str(job.get("id")))
+    if user_sc:
+        details["total_score"] = round(user_sc["score"])
 
     prose = None
     if GEMINI_ENABLED:
@@ -1459,11 +1507,13 @@ def explain_job_score(job_id):
 @app.route("/api/profile/update", methods=["POST"])
 def update_profile():
     """
-    Update fields of profile.json (add/remove skills, edit name, college, etc.).
+    Update fields of the user's DB profile (add/remove skills, edit name, college, etc.).
     Body: {field: value, field2: value2}. Only whitelisted fields can be changed.
     Triggers a background rescore on skill changes.
     """
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile to edit. Upload a resume first."}), 400
 
     data = request.get_json() or {}
@@ -1474,9 +1524,6 @@ def update_profile():
     if not updates:
         return jsonify({"error": "No valid fields to update."}), 400
 
-    with open("profile.json") as f:
-        profile = json.load(f)
-
     profile.update(updates)
 
     # Keep summary.all_skills in sync if skills changed
@@ -1485,29 +1532,27 @@ def update_profile():
         profile["skills"] = skills_list
         profile.setdefault("summary", {})["all_skills"] = skills_list
 
-    with open("profile.json", "w") as f:
-        json.dump(profile, f, indent=2)
+    _save_active_profile(profile, user_id=user["id"])
 
     # Kick off background rescore if skills changed
-    if "skills" in updates and not rescore_status.get("running"):
-        threading.Thread(target=_rescore_all_jobs, args=(profile,), daemon=True).start()
+    if "skills" in updates and not _get_user_rescore_status(user["id"]).get("running"):
+        threading.Thread(target=_rescore_all_jobs, args=(profile, user["id"]), daemon=True).start()
 
     return jsonify({"success": True, "profile": profile, "rescoring": "skills" in updates})
 
 
 @app.route("/api/profile/add-skill", methods=["POST"])
 def add_skill():
-    """Adds a single skill to the profile."""
+    """Adds a single skill to the user's profile."""
     data = request.get_json() or {}
     new_skill = (data.get("skill") or "").strip().lower()
     if not new_skill:
         return jsonify({"error": "skill required"}), 400
 
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-
-    with open("profile.json") as f:
-        profile = json.load(f)
 
     skills = flatten_skills(profile.get("skills", []))
     if new_skill in [s.lower() for s in skills]:
@@ -1517,28 +1562,26 @@ def add_skill():
     profile["skills"] = skills
     profile.setdefault("summary", {})["all_skills"] = skills
 
-    with open("profile.json", "w") as f:
-        json.dump(profile, f, indent=2)
+    _save_active_profile(profile, user_id=user["id"])
 
-    if not rescore_status.get("running"):
-        threading.Thread(target=_rescore_all_jobs, args=(profile,), daemon=True).start()
+    if not _get_user_rescore_status(user["id"]).get("running"):
+        threading.Thread(target=_rescore_all_jobs, args=(profile, user["id"]), daemon=True).start()
 
     return jsonify({"success": True, "skills": skills, "rescoring": True})
 
 
 @app.route("/api/profile/remove-skill", methods=["POST"])
 def remove_skill():
-    """Removes a single skill from the profile."""
+    """Removes a single skill from the user's profile."""
     data = request.get_json() or {}
     skill_to_remove = (data.get("skill") or "").strip().lower()
     if not skill_to_remove:
         return jsonify({"error": "skill required"}), 400
 
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-
-    with open("profile.json") as f:
-        profile = json.load(f)
 
     skills = flatten_skills(profile.get("skills", []))
     filtered = [s for s in skills if s.lower() != skill_to_remove]
@@ -1548,11 +1591,10 @@ def remove_skill():
     profile["skills"] = filtered
     profile.setdefault("summary", {})["all_skills"] = filtered
 
-    with open("profile.json", "w") as f:
-        json.dump(profile, f, indent=2)
+    _save_active_profile(profile, user_id=user["id"])
 
-    if not rescore_status.get("running"):
-        threading.Thread(target=_rescore_all_jobs, args=(profile,), daemon=True).start()
+    if not _get_user_rescore_status(user["id"]).get("running"):
+        threading.Thread(target=_rescore_all_jobs, args=(profile, user["id"]), daemon=True).start()
 
     return jsonify({"success": True, "skills": filtered, "rescoring": True})
 
