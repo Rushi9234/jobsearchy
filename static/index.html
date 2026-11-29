@@ -7,9 +7,9 @@
 <title>JobSearchy — AI Job Hunting Assistant</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet"/>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" integrity="sha384-tMH8h3BGESGckSAVGZ82T9n90ztNXxvdwvdM6UoR56cYcf+0iGXBliJ29D+wZ/x8" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" integrity="sha384-bm7MnzvK++ykSwVJ2tynSE5TRdN+xL418osEVF2DE/L/gfWHj91J2Sphe582B1Bh" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js" integrity="sha384-aGlMNK3U/x0wl4lEH5jD1PGhJlX9hApuPmIiA5gtiYCOQ1J8ejIdC0btaU/TMoBD" crossorigin="anonymous"></script>
 <script>
   (function(){
     try{
@@ -20,6 +20,7 @@
 </script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
+*:focus-visible{outline:2px solid var(--i500) !important;outline-offset:2px !important}
 
 /* ─── THEME 1: CLASSIC (DEFAULT LIGHT) ───────────────────────── */
 :root, [data-theme="classic"]{
@@ -899,6 +900,26 @@ select.inp{cursor:pointer;appearance:none;background-image:url("data:image/svg+x
     bottom: 78px;
   }
 }
+
+@media (max-width: 768px) {
+  html, body { overflow-x: hidden; }
+  .nav { padding: 0 12px; gap: 8px; }
+  .hero { padding: 80px 16px 40px; }
+  .hero-inner { grid-template-columns: 1fr; gap: 32px; }
+  .hero-h { font-size: 34px; }
+  .hero-vis { height: 340px; }
+  .app { flex-direction: column; height: auto; min-height: 100vh; }
+  .sb { width: 100%; border-right: none; border-bottom: 1px solid var(--g200); flex-direction: row; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+  .sb-lbl, .sb-footer { display: none; }
+  .rp { width: 100%; border-left: none; border-top: 1px solid var(--g200); padding: 14px 16px; }
+  .pg { padding: 16px; }
+  .sg { grid-template-columns: repeat(2, 1fr); }
+  .cg { grid-template-columns: 1fr; }
+  .joby-panel, .joby-panel.expanded { width: calc(100vw - 32px); max-width: calc(100vw - 32px); }
+  .btn, .btn-ap, .btn-sv, .cat-tab, .chip, .nl, .run-btn, .theme-pill, .joby-chip, .joby-icon-btn {
+    min-height: 44px;
+  }
+}
 </style>
 </head>
 <body>
@@ -906,12 +927,222 @@ select.inp{cursor:pointer;appearance:none;background-image:url("data:image/svg+x
 <script type="text/babel">
 const {useState,useEffect,useRef} = React;
 
-const api={
-  get:url=>fetch(url).then(r=>r.json()).catch(()=>({})),
-  post:(url,d)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.json()).catch(()=>({})),
-  upload:(url,fd)=>fetch(url,{method:'POST',body:fd}).then(r=>r.json()).catch(()=>({})
-)};
+function safeGetStorage(key, fallback = '') {
+  try {
+    const val = localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch(e) {
+    return fallback;
+  }
+}
 
+function safeSetStorage(key, val) {
+  try {
+    localStorage.setItem(key, val);
+  } catch(e) {}
+}
+
+function safeRemoveStorage(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch(e) {}
+}
+
+function getUserToken() {
+  let token = safeGetStorage('jobsearchy_user_token', '');
+  if (!token) {
+    token = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : 'u_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    safeSetStorage('jobsearchy_user_token', token);
+  }
+  return token;
+}
+
+const getAdminHeaders = (extra = {}) => {
+  const adminToken = safeGetStorage('admin_token', '');
+  const userToken = getUserToken();
+  const base = { ...extra, 'X-User-Token': userToken };
+  return adminToken ? { ...base, 'X-Admin-Token': adminToken } : base;
+};
+
+async function apiFetch(url, opts = {}) {
+  const headers = getAdminHeaders(opts.headers || {});
+  let res;
+  try {
+    res = await fetch(url, { ...opts, headers });
+  } catch (err) {
+    throw new Error('Could not reach server');
+  }
+  let data = null;
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    try {
+      data = await res.json();
+    } catch (e) {
+      data = null;
+    }
+  } else {
+    try {
+      const text = await res.text();
+      try { data = JSON.parse(text); } catch (e) { data = { error: text || `HTTP ${res.status}` }; }
+    } catch (e) {}
+  }
+  if (!res.ok) {
+    const errorMsg = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+    const error = new Error(errorMsg);
+    error.status = res.status;
+    error.data = data;
+    throw error;
+  }
+  return data !== null ? data : {};
+}
+
+const api = {
+  get: (url, opts) => apiFetch(url, { ...opts, method: 'GET' }),
+  post: (url, d, opts) => apiFetch(url, {
+    ...opts,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(opts && opts.headers) },
+    body: JSON.stringify(d || {})
+  }),
+  patch: (url, d, opts) => apiFetch(url, {
+    ...opts,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(opts && opts.headers) },
+    body: JSON.stringify(d || {})
+  }),
+  upload: (url, fd, opts) => apiFetch(url, {
+    ...opts,
+    method: 'POST',
+    headers: { ...(opts && opts.headers) },
+    body: fd
+  }),
+  delete: (url, opts) => apiFetch(url, { ...opts, method: 'DELETE' })
+};
+
+function usePipeline(options = {}) {
+  const [isRunning, setIsRunning] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [progress, setProgress] = useState(0);
+  const [lastResult, setLastResult] = useState(null);
+  const pollRef = useRef(null);
+  const activeRef = useRef(false);
+  activeRef.current = isRunning;
+
+  const stopPolling = () => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
+  const checkStatus = async () => {
+    try {
+      const s = await api.get('/api/pipeline-status');
+      if (s) {
+        setStatusMessage(s.message || '');
+        const p = typeof s.progress === 'number' ? s.progress : (s.running ? 50 : 100);
+        setProgress(p);
+        setLastResult(s);
+        if (s.running) {
+          if (!activeRef.current) setIsRunning(true);
+        } else {
+          if (activeRef.current) {
+            setIsRunning(false);
+            stopPolling();
+            window.dispatchEvent(new CustomEvent('pipeline-done', { detail: s }));
+            if (options.onDone) options.onDone(s);
+          }
+        }
+      }
+    } catch (err) {
+      if (err.message === 'Could not reach server') {
+        stopPolling();
+        setIsRunning(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    checkStatus();
+    const handleDone = (e) => {
+      setIsRunning(false);
+      stopPolling();
+      if (e && e.detail) {
+        setLastResult(e.detail);
+        if (e.detail.message) setStatusMessage(e.detail.message);
+      }
+    };
+    window.addEventListener('pipeline-done', handleDone);
+    return () => {
+      stopPolling();
+      window.removeEventListener('pipeline-done', handleDone);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isRunning) {
+      if (!pollRef.current) {
+        pollRef.current = setInterval(checkStatus, 3000);
+      }
+    } else {
+      stopPolling();
+    }
+    return () => stopPolling();
+  }, [isRunning]);
+
+  const startPipeline = async (days = 7) => {
+    setIsRunning(true);
+    setProgress(5);
+    setStatusMessage('Starting pipeline...');
+    try {
+      const res = await api.post('/api/run-pipeline', { days });
+      checkStatus();
+      return res;
+    } catch (err) {
+      setIsRunning(false);
+      setProgress(0);
+      stopPolling();
+      throw err;
+    }
+  };
+
+  const cancelPipeline = async () => {
+    try {
+      const res = await api.post('/api/pipeline-reset', {});
+      setIsRunning(false);
+      setProgress(0);
+      setStatusMessage('Pipeline cancelled.');
+      stopPolling();
+      return res;
+    } catch (err) {
+      stopPolling();
+      setIsRunning(false);
+      throw err;
+    }
+  };
+
+  const status = {
+    running: isRunning,
+    message: statusMessage,
+    progress,
+    scraper_results: lastResult?.scraper_results
+  };
+
+  return {
+    isRunning,
+    statusMessage,
+    progress,
+    lastResult,
+    status,
+    startPipeline,
+    cancelPipeline,
+    checkStatus
+  };
+}
+
+function safeUrl(u){if(!u)return '#';try{const p=new URL(u,window.location.origin);return['http:','https:'].includes(p.protocol)?u:'#';}catch(e){return '#';}}
 function fl(s){if(!s)return[];if(Array.isArray(s))return s;if(typeof s==='object')return Object.values(s).flat();return[]}
 function sc(s){return s>=55?'#16a34a':s>=35?'#d97706':'#dc2626'}
 function parseTags(t){if(!t)return[];if(Array.isArray(t))return t;try{return JSON.parse(t)||[]}catch{return[]}}
@@ -929,11 +1160,24 @@ function ScoreRing({score,size=48}){
   );
 }
 
-function Toast({msg,type,onClose}){
-  useEffect(()=>{const t=setTimeout(onClose,3500);return()=>clearTimeout(t)},[]);
+function Toast({msg,type,action,actionLabel,onClose}){
+  useEffect(()=>{const t=setTimeout(onClose,action?5000:3500);return()=>clearTimeout(t)},[]);
   const e={success:'✓',error:'✕',info:'·'}[type]||'·';
   const c={success:'#22c55e',error:'#ef4444',info:'#818cf8'}[type]||'#818cf8';
-  return <div className="toast"><span style={{color:c,fontWeight:800,fontSize:15}}>{e}</span><span>{msg}</span></div>;
+  return (
+    <div className="toast" style={{display:'flex',alignItems:'center',gap:8}}>
+      <span style={{color:c,fontWeight:800,fontSize:15}}>{e}</span>
+      <span>{msg}</span>
+      {action && actionLabel && (
+        <button onClick={()=>{ action(); onClose(); }} style={{
+          background:'#38bdf8',color:'#0f172a',border:'none',borderRadius:4,
+          padding:'3px 8px',fontSize:12,fontWeight:700,cursor:'pointer',marginLeft:6
+        }}>
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function Skels(){
@@ -1026,8 +1270,7 @@ function CareerGPSTab({profile}) {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const res = await fetch('/api/career-gps');
-      const json = await res.json();
+      const json = await api.get('/api/career-gps');
       setData(json);
     } catch (err) {
       console.error('Career GPS fetch error:', err);
@@ -1259,23 +1502,17 @@ function JobyChatbot({profile}) {
         text: m.text
       }));
 
-      const res = await fetch('/api/joby-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: finalText,
-          history: historyPayload
-        })
+      const data = await api.post('/api/joby-chat', {
+        message: finalText,
+        history: historyPayload
       });
-
-      const data = await res.json();
       const replyText = data.reply || "I couldn't process that query right now. Please try again.";
       setMessages(prev => [...prev, { sender: 'joby', text: replyText, model: data.model }]);
     } catch (err) {
       console.error('Joby chat error:', err);
       setMessages(prev => [...prev, {
         sender: 'joby',
-        text: "I encountered a network issue reaching the server. Please check your connection and try again."
+        text: err.message || "I encountered a network issue reaching the server. Please check your connection and try again."
       }]);
     } finally {
       setIsThinking(false);
@@ -1381,13 +1618,328 @@ function JobyChatbot({profile}) {
   );
 }
 
-function JobCard({job,onSave,idx}){
+function AIPitchModal({job, onClose, showToast}){
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [copiedType, setCopiedType] = useState(null);
+
+  useEffect(()=>{
+    async function fetchPitch(){
+      try{
+        setLoading(true);
+        const res = await api.post('/api/generate-pitch', {
+          job_id: job.id || job.job_id,
+          custom_role: job.title,
+          custom_company: job.company
+        });
+        if(res && res.pitch_bullets){
+          setData(res);
+        } else {
+          setError(res?.error || 'Failed to generate pitch');
+        }
+      }catch(err){
+        setError('Network error generating pitch');
+      }finally{
+        setLoading(false);
+      }
+    }
+    fetchPitch();
+  },[job]);
+
+  useEffect(()=>{
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  function copyText(text, type){
+    navigator.clipboard.writeText(text);
+    setCopiedType(type);
+    showToast && showToast('Copied to clipboard!', 'success');
+    setTimeout(()=>setCopiedType(null), 2000);
+  }
+
+  return(
+    <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,0.65)',backdropFilter:'blur(4px)',zIndex:250,display:'flex',alignItems:'center',justifyContent:'center',padding:16,animation:'fadeIn .2s ease'}}>
+      <div role="dialog" aria-modal="true" style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:20,width:'100%',maxWidth:580,maxHeight:'90vh',display:'flex',flexDirection:'column',boxShadow:'var(--sh-xl)',position:'relative',animation:'fadeUp .25s cubic-bezier(.16,1,.3,1)',overflow:'hidden'}}>
+        <div style={{padding:'20px 24px 16px',borderBottom:'1px solid var(--g200)',display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:12}}>
+          <div>
+            <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:4}}>
+              <span style={{fontSize:18}}>✨</span>
+              <span style={{fontFamily:'Bricolage Grotesque',fontSize:18,fontWeight:800,color:'var(--g900)'}}>AI Application Pitch & DM</span>
+            </div>
+            <div style={{fontSize:13,color:'var(--g500)'}}>
+              Tailored for <strong style={{color:'var(--g800)'}}>{job.title}</strong> at <strong style={{color:'var(--i600)'}}>{job.company}</strong>
+            </div>
+          </div>
+          <button onClick={onClose} aria-label="Close application pitch modal" style={{background:'var(--g100)',border:'none',borderRadius:'50%',width:30,height:30,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div style={{padding:'20px 24px',overflowY:'auto',flex:1,display:'flex',flexDirection:'column',gap:18}}>
+          {loading ? (
+            <div style={{textAlign:'center',padding:'48px 16px'}}>
+              <span className="spinner" style={{width:28,height:28,borderColor:'var(--i200)',borderTopColor:'var(--i600)',margin:'0 auto 12px',display:'block'}}/>
+              <div style={{fontFamily:'Bricolage Grotesque',fontSize:15,fontWeight:700,color:'var(--g800)',marginBottom:4}}>Generating AI Tailored Pitch...</div>
+              <div style={{fontSize:12,color:'var(--g500)'}}>Aligning your resume projects & skills with the job requirements</div>
+            </div>
+          ) : error ? (
+            <div style={{textAlign:'center',padding:'32px 16px',color:'#dc2626'}}>
+              <div style={{fontSize:24,marginBottom:8}}>⚠️</div>
+              <div style={{fontWeight:600,fontSize:14}}>{error}</div>
+              <button onClick={onClose} className="btn btn-s" style={{marginTop:12}}>Close</button>
+            </div>
+          ) : data ? (
+            <>
+              <div style={{background:'var(--g50,#f8fafc)',border:'1px solid var(--g200)',borderRadius:12,padding:'14px 16px'}}>
+                <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
+                  <span style={{fontFamily:'Bricolage Grotesque',fontSize:13,fontWeight:700,color:'var(--g800)',display:'flex',alignItems:'center',gap:6}}>
+                    <span>🎯</span> 3-Bullet Application Pitch
+                  </span>
+                  <button onClick={()=>copyText(data.pitch_bullets.map(b=>'• '+b).join('\n'),'bullets')} style={{fontSize:11,fontWeight:600,color:'var(--i600)',background:'var(--i50)',border:'1px solid var(--i200)',borderRadius:6,padding:'4px 8px',cursor:'pointer'}}>
+                    {copiedType==='bullets'?'✓ Copied!':'Copy Bullets'}
+                  </button>
+                </div>
+                <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                  {data.pitch_bullets.map((b,i)=>(
+                    <div key={i} style={{fontSize:12.5,color:'var(--g700)',lineHeight:1.55,display:'flex',gap:8}}>
+                      <span style={{color:'var(--i600)',fontWeight:800}}>•</span>
+                      <span>{b}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{background:'var(--i50)',border:'1.5px solid var(--i200)',borderRadius:12,padding:'14px 16px'}}>
+                <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}}>
+                  <span style={{fontFamily:'Bricolage Grotesque',fontSize:13,fontWeight:700,color:'var(--i800)',display:'flex',alignItems:'center',gap:6}}>
+                    <span>💬</span> 1-Click Recruiter Cold Message / LinkedIn DM
+                  </span>
+                  <button onClick={()=>copyText(data.cold_message,'dm')} style={{fontSize:11,fontWeight:600,color:'#fff',background:'var(--i600)',border:'none',borderRadius:6,padding:'4px 10px',cursor:'pointer'}}>
+                    {copiedType==='dm'?'✓ Copied DM!':'Copy DM'}
+                  </button>
+                </div>
+                <div style={{fontSize:12.5,color:'var(--g800)',lineHeight:1.6,whiteSpace:'pre-line',background:'var(--w)',padding:'12px 14px',borderRadius:8,border:'1px solid var(--i200)'}}>
+                  {data.cold_message}
+                </div>
+              </div>
+
+              {data.talking_points && data.talking_points.length > 0 && (
+                <div style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:12,padding:'14px 16px'}}>
+                  <div style={{fontFamily:'Bricolage Grotesque',fontSize:13,fontWeight:700,color:'var(--g800)',marginBottom:8,display:'flex',alignItems:'center',gap:6}}>
+                    <span>💡</span> Interview Talking Points
+                  </div>
+                  <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                    {data.talking_points.map((tp,i)=>(
+                      <div key={i} style={{fontSize:12,color:'var(--g600)',lineHeight:1.5,display:'flex',gap:8}}>
+                        <span style={{color:'#10b981',fontWeight:700}}>✓</span>
+                        <span>{tp}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+        <div style={{padding:'12px 24px',borderTop:'1px solid var(--g200)',display:'flex',alignItems:'center',justifyContent:'space-between',background:'var(--g50,#f8fafc)'}}>
+          <span style={{fontSize:11,color:'var(--g400)'}}>
+            {data?.model_used ? `⚡ Powered by ${data.model_used}` : 'AI Cold Message Engine'}
+          </span>
+          <button onClick={onClose} className="btn btn-s" style={{fontSize:12,padding:'6px 14px'}}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FitBreakdownModal({job, onClose}){
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(()=>{
+    async function fetchBreakdown(){
+      try{
+        setLoading(true);
+        const res = await api.get(`/api/job-fit-breakdown/${job.id || job.job_id}`);
+        if(res && res.score !== undefined){
+          setData(res);
+        } else {
+          setError(res?.error || 'Failed to fetch fit breakdown');
+        }
+      }catch(err){
+        setError('Network error fetching fit breakdown');
+      }finally{
+        setLoading(false);
+      }
+    }
+    fetchBreakdown();
+  },[job]);
+
+  useEffect(()=>{
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  const score = data ? Math.round(data.score) : Math.round(job.score || job.match_score || 0);
+  const scoreColor = score>=65?'#15803d':score>=45?'#1d4ed8':score>=30?'#b45309':'#b91c1c';
+  const scoreBg = score>=65?'#f0fdf4':score>=45?'#eff6ff':score>=30?'#fffbeb':'#fef2f2';
+
+  return(
+    <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,0.65)',backdropFilter:'blur(4px)',zIndex:250,display:'flex',alignItems:'center',justifyContent:'center',padding:16,animation:'fadeIn .2s ease'}}>
+      <div role="dialog" aria-modal="true" style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:20,width:'100%',maxWidth:520,maxHeight:'90vh',display:'flex',flexDirection:'column',boxShadow:'var(--sh-xl)',position:'relative',animation:'fadeUp .25s cubic-bezier(.16,1,.3,1)',overflow:'hidden'}}>
+        <div style={{padding:'20px 24px 16px',borderBottom:'1px solid var(--g200)',display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:12}}>
+          <div>
+            <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:4}}>
+              <span style={{fontSize:18}}>📊</span>
+              <span style={{fontFamily:'Bricolage Grotesque',fontSize:18,fontWeight:800,color:'var(--g900)'}}>AI Match & Skill Gap Analysis</span>
+            </div>
+            <div style={{fontSize:13,color:'var(--g500)'}}>
+              Position: <strong style={{color:'var(--g800)'}}>{job.title}</strong> · <strong style={{color:'var(--i600)'}}>{job.company}</strong>
+            </div>
+          </div>
+          <button onClick={onClose} aria-label="Close match factor modal" style={{background:'var(--g100)',border:'none',borderRadius:'50%',width:30,height:30,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}}>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div style={{padding:'20px 24px',overflowY:'auto',flex:1,display:'flex',flexDirection:'column',gap:16}}>
+          {loading ? (
+            <div style={{textAlign:'center',padding:'48px 16px'}}>
+              <span className="spinner" style={{width:28,height:28,borderColor:'var(--i200)',borderTopColor:'var(--i600)',margin:'0 auto 12px',display:'block'}}/>
+              <div style={{fontFamily:'Bricolage Grotesque',fontSize:15,fontWeight:700,color:'var(--g800)',marginBottom:4}}>Analyzing Match Factors...</div>
+              <div style={{fontSize:12,color:'var(--g500)'}}>Calculating weighted cosine similarities and skill overlaps</div>
+            </div>
+          ) : error ? (
+            <div style={{textAlign:'center',padding:'32px 16px',color:'#dc2626'}}>
+              <div style={{fontSize:24,marginBottom:8}}>⚠️</div>
+              <div style={{fontWeight:600,fontSize:14}}>{error}</div>
+              <button onClick={onClose} className="btn btn-s" style={{marginTop:12}}>Close</button>
+            </div>
+          ) : data ? (
+            <>
+              <div style={{display:'flex',alignItems:'center',gap:16,background:scoreBg,border:`1.5px solid ${scoreColor}33`,borderRadius:14,padding:'14px 18px'}}>
+                <div style={{width:54,height:54,borderRadius:'50%',background:'#fff',border:`3px solid ${scoreColor}`,display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,boxShadow:`0 2px 8px ${scoreColor}22`}}>
+                  <span style={{fontFamily:'Bricolage Grotesque',fontSize:18,fontWeight:800,color:scoreColor}}>{score}%</span>
+                </div>
+                <div>
+                  <div style={{fontFamily:'Bricolage Grotesque',fontSize:15,fontWeight:800,color:scoreColor}}>{data.fit_tier}</div>
+                  <div style={{fontSize:12,color:'var(--g600)',marginTop:2}}>Weighted TF-IDF matching across technical skills, projects, and work experience.</div>
+                </div>
+              </div>
+
+              <div>
+                <div style={{fontSize:12,fontWeight:700,color:'var(--g700)',textTransform:'uppercase',letterSpacing:'.5px',marginBottom:8,display:'flex',alignItems:'center',gap:6}}>
+                  <span>✅</span> Matched Skills ({data.matched_skills.length})
+                </div>
+                <div style={{display:'flex',flexWrap:'wrap',gap:6}}>
+                  {data.matched_skills.length > 0 ? (
+                    data.matched_skills.map((s,i)=>(
+                      <span key={i} style={{background:'#f0fdf4',color:'#15803d',border:'1px solid #bbf7d0',borderRadius:6,padding:'3px 9px',fontSize:11,fontWeight:600}}>
+                        ✓ {s}
+                      </span>
+                    ))
+                  ) : (
+                    <span style={{fontSize:12,color:'var(--g400)',fontStyle:'italic'}}>No exact keyword matches found</span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div style={{fontSize:12,fontWeight:700,color:'var(--g700)',textTransform:'uppercase',letterSpacing:'.5px',marginBottom:8,display:'flex',alignItems:'center',gap:6}}>
+                  <span>⚠️</span> Missing Skills / Gaps to Bridge ({data.missing_skills.length})
+                </div>
+                <div style={{display:'flex',flexWrap:'wrap',gap:6}}>
+                  {data.missing_skills.length > 0 ? (
+                    data.missing_skills.map((s,i)=>(
+                      <span key={i} style={{background:'#fffbeb',color:'#b45309',border:'1px solid #fde68a',borderRadius:6,padding:'3px 9px',fontSize:11,fontWeight:600}}>
+                        + {s}
+                      </span>
+                    ))
+                  ) : (
+                    <span style={{fontSize:12,color:'#15803d',fontWeight:600}}>All key requirements met!</span>
+                  )}
+                </div>
+              </div>
+
+              {data.explanation && (
+                <div style={{background:'var(--g50,#f8fafc)',border:'1px solid var(--g200)',borderRadius:12,padding:'14px 16px'}}>
+                  <div style={{fontFamily:'Bricolage Grotesque',fontSize:13,fontWeight:700,color:'var(--g800)',marginBottom:6}}>
+                    💡 Candidate Fit Breakdown
+                  </div>
+                  <div style={{fontSize:12.5,color:'var(--g600)',lineHeight:1.6}}>
+                    {data.explanation}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+        <div style={{padding:'12px 24px',borderTop:'1px solid var(--g200)',display:'flex',justifyContent:'flex-end',background:'var(--g50,#f8fafc)'}}>
+          <button onClick={onClose} className="btn btn-s" style={{fontSize:12,padding:'6px 16px'}}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function JobCard({job,onSave,idx,onOpenPitch,onOpenFit,showToast}){
   const [saved,setSaved]=useState(job.is_saved);
   const [saving,setSaving]=useState(false);
+  const [hidden,setHidden]=useState(false);
   const [expanded,setExpanded]=useState(false);
   const ref=useRef();
-  useEffect(()=>{const t=setTimeout(()=>ref.current&&ref.current.classList.add('vis'),idx*40);return()=>clearTimeout(t)},[]);
-  async function handleSave(){setSaving(true);await onSave(job.id||job.job_id);setSaved(s=>!s);setSaving(false)}
+  useEffect(()=>{const delay = Math.min(idx, 12) * 30; const t=setTimeout(()=>ref.current&&ref.current.classList.add('vis'),delay);return()=>clearTimeout(t)},[idx]);
+  async function handleSave(){
+    const prev = saved;
+    setSaved(!prev);
+    setSaving(true);
+    try {
+      if (onSave) {
+        await onSave(job.id || job.job_id);
+      } else {
+        await api.post(`/api/jobs/${job.id || job.job_id}/save`, {});
+      }
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) toastFn(prev ? 'Job removed from saved' : 'Job saved!', 'success');
+    } catch (err) {
+      setSaved(prev); // rollback
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) toastFn(err.message || 'Could not save job', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function handleHide(){
+    setHidden(true);
+    const jid = job.id || job.job_id;
+    try {
+      await api.post(`/api/jobs/${jid}/hide`, {});
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) {
+        toastFn('Job hidden', 'info', async () => {
+          try {
+            await api.post(`/api/jobs/${jid}/unhide`, {});
+            setHidden(false);
+            if (toastFn) toastFn('Job restored', 'success');
+          } catch(e) {
+            if (toastFn) toastFn('Could not restore job', 'error');
+          }
+        }, 'Undo');
+      }
+    } catch(err) {
+      setHidden(false);
+      const toastFn = showToast || (typeof window !== 'undefined' && window.showToast);
+      if (toastFn) toastFn(err.message || 'Could not hide job', 'error');
+    }
+  }
+  if (hidden) return null;
   const score=Math.round(job.score||job.match_score||0);
   const tags=parseTags(job.skills_matched||job.tags);
   const jtype=getJobType(job);
@@ -1431,7 +1983,7 @@ function JobCard({job,onSave,idx}){
   const avatarBg=avatarColors[(companyInitial.charCodeAt(0)||0)%avatarColors.length];
 
   return(
-    <div ref={ref} className="jc" style={{marginBottom:12}}>
+    <div ref={ref} className="jc" style={{marginBottom:12, animationDelay:`${Math.min(idx, 12) * 30}ms`}}>
       {/* Top colored bar — absolute so it doesn't affect flex layout */}
       <div style={{position:'absolute',top:0,left:0,height:3,background:`linear-gradient(90deg,${scoreColor},${scoreColor}55)`,width:`${Math.max(score,5)}%`,transition:'width 1.2s cubic-bezier(.16,1,.3,1)',zIndex:1,borderRadius:'0 2px 0 0'}}/>
       <div style={{padding:'18px 20px'}}>
@@ -1476,6 +2028,21 @@ function JobCard({job,onSave,idx}){
               }}>
                 {trust.label}
               </span>
+
+              {job.confidence === 'low' && (
+                <span className="limited-info-badge" style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '2px 7px',
+                  borderRadius: 5,
+                  background: '#fef3c7',
+                  color: '#92400e',
+                  border: '1px solid #fde68a',
+                  flexShrink: 0
+                }}>
+                  limited info
+                </span>
+              )}
             </div>
             <div style={{display:'flex',alignItems:'center',gap:5,flexWrap:'wrap'}}>
               <span style={{fontSize:12,fontWeight:600,color:'var(--g600)'}}>{job.company}</span>
@@ -1488,8 +2055,8 @@ function JobCard({job,onSave,idx}){
             </div>
           </div>
 
-          {/* Right: Arc gauge — fixed width, no flex shrink */}
-          <div style={{flexShrink:0}}>
+          {/* Right: Arc gauge — click to see Fit Breakdown & Skill Gaps */}
+          <div style={{flexShrink:0,cursor:onOpenFit?'pointer':'default'}} onClick={()=>onOpenFit&&onOpenFit(job)} title="Click to view AI Fit Breakdown & Skill Gaps">
             <ArcGauge score={score} color={scoreColor} bg={scoreBg} label={scoreLabel} border={scoreBorder}/>
           </div>
         </div>
@@ -1522,15 +2089,28 @@ function JobCard({job,onSave,idx}){
             {tags.slice(0,4).map((s,i)=><span key={i} className="sk-tag">{s}</span>)}
           </div>
           <div style={{display:'flex',gap:7,flexShrink:0}}>
+            {onOpenPitch && (
+              <button onClick={()=>onOpenPitch(job)}
+                style={{
+                  background:'linear-gradient(135deg,rgba(99,102,241,.12),rgba(168,85,247,.12))',
+                  color:'var(--i700)',border:'1.5px solid var(--i300)',borderRadius:8,
+                  padding:'8px 12px',fontSize:12,fontWeight:700,cursor:'pointer',
+                  fontFamily:'DM Sans',display:'inline-flex',alignItems:'center',gap:4,
+                  transition:'all .2s'
+                }}
+                title="Generate AI 3-Bullet Pitch & Recruiter DM"
+              >
+                ✨ AI Pitch
+              </button>
+            )}
             {job.url&&(
-              <a href={job.url} target="_blank" rel="noreferrer">
-                <button style={{
-                  background:'var(--i600)',color:'#fff',border:'none',borderRadius:8,
-                  padding:'8px 18px',fontSize:13,fontWeight:700,cursor:'pointer',
-                  fontFamily:'Bricolage Grotesque',letterSpacing:'-.2px',
-                  boxShadow:'0 2px 8px rgba(67,56,202,.25)',transition:'all .2s'
-                }}>Apply<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginLeft:4}}><path d="M5 12h14M12 5l7 7-7 7"/></svg></button>
-              </a>
+              <a href={safeUrl(job.url)} target="_blank" rel="noreferrer" style={{
+                background:'var(--i600)',color:'#fff',border:'none',borderRadius:8,
+                padding:'8px 18px',fontSize:13,fontWeight:700,cursor:'pointer',
+                fontFamily:'Bricolage Grotesque',letterSpacing:'-.2px',
+                boxShadow:'0 2px 8px rgba(67,56,202,.25)',transition:'all .2s',
+                textDecoration:'none',display:'inline-flex',alignItems:'center'
+              }}>Apply<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginLeft:4}}><path d="M5 12h14M12 5l7 7-7 7"/></svg></a>
             )}
             <button onClick={handleSave} disabled={saving}
               style={{
@@ -1541,6 +2121,14 @@ function JobCard({job,onSave,idx}){
                 cursor:'pointer',fontFamily:'DM Sans',transition:'all .2s'
               }}>
               {saving?<span className="spinner spinner-d"/>:(saved?(<><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginRight:4}}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>Saved</>):(<><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginRight:4}}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>Save</>))}
+            </button>
+            <button onClick={handleHide} title="Not interested / Hide this job"
+              style={{
+                background:'var(--g50)',color:'var(--g500)',
+                border:'1.5px solid var(--g200)',borderRadius:8,padding:'8px 12px',
+                fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:'DM Sans',transition:'all .2s'
+              }}>
+              Hide
             </button>
           </div>
         </div>
@@ -1617,49 +2205,73 @@ function Hero({onStart}){
   );
 }
 
-function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
+function ResumeTab({profile,setProfile,showToast,onGoToJobs,pipeline}){
   const [drag,setDrag]=useState(false);
   const [uploading,setUploading]=useState(false);
   const fileRef=useRef();
   const skills=fl(profile?.skills);
 
-  const [pipelineRunning,setPipelineRunning]=useState(false);
-  const [pipelineDone,setPipelineDone]=useState(false);
+  const localPipe = usePipeline({
+    onDone: (s) => onGoToJobs && onGoToJobs('done', s.message)
+  });
+  const activePipe = pipeline || localPipe;
+  const { isRunning: pipelineRunning, startPipeline } = activePipe;
+  const [pipelineDone, setPipelineDone] = useState(false);
+
+  useEffect(() => {
+    const onDone = () => setPipelineDone(true);
+    window.addEventListener('pipeline-done', onDone);
+    return () => window.removeEventListener('pipeline-done', onDone);
+  }, []);
 
   async function handleFile(file){
-    if(!file||!['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/msword'].includes(file.type)&&!file.name.match(/\.(pdf|docx|doc)$/i)){showToast('PDF only','error');return;}
+    if(!file)return;
+    if(file.size > 5 * 1024 * 1024){
+      showToast('Resume must be under 5MB','error');
+      return;
+    }
+    const ext = file.name ? file.name.split('.').pop().toLowerCase() : '';
+    if(!['pdf','docx'].includes(ext)){
+      showToast('PDF or DOCX only','error');
+      return;
+    }
     setUploading(true);
-    const fd=new FormData();fd.append('resume',file);
-    const res=await api.upload('/api/upload-resume',fd);
-    setUploading(false);
-    if(res.error){showToast(res.error,'error');return;}
-    setProfile(res.profile);
-    showToast(`Resume parsed — ${fl(res.profile.skills).length} skills found! Now click Find My Jobs`,'success');
+    try {
+      const fd=new FormData();
+      fd.append('resume',file);
+      const res=await api.upload('/api/upload-resume',fd);
+      if(res && res.profile){
+        setProfile(res.profile);
+        const skillCount = fl(res.profile.skills).length;
+        showToast(`Resume parsed — ${skillCount} skills found! Now click Find My Jobs`,'success');
+      } else {
+        showToast(res?.error || 'Failed to parse resume','error');
+      }
+    } catch(err) {
+      showToast(err.message || 'Upload failed', 'error');
+    } finally {
+      setUploading(false);
+    }
   }
 
   async function findMyJobs(){
     if(!profile){showToast('Upload your resume first','error');return;}
-    setPipelineRunning(true);
-    const r=await api.post('/api/run-pipeline',{days:7});
-    if(r.error){showToast(r.error,'error');setPipelineRunning(false);return;}
-    showToast('Searching jobs for you...','info');
-    onGoToJobs&&onGoToJobs('running');
-    // poll status
-    const iv=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s&&!s.running){
-        clearInterval(iv);
-        setPipelineRunning(false);
-        setPipelineDone(true);
-        window.dispatchEvent(new CustomEvent('pipeline-done'));
-        onGoToJobs&&onGoToJobs('done',s.message);
-      }
-    },1500);
+    try {
+      await startPipeline(7);
+      showToast('Searching jobs for you...','info');
+      onGoToJobs&&onGoToJobs('running');
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    }
   }
 
   return(
     <div style={{maxWidth:760}} className="fu">
       <div className="ph"><div className="pt">Your Resume</div><div className="ps">Upload your resume once — we extract your skills and find the best matches for you.</div></div>
+      <div style={{background:'var(--surface,#fff)',border:'1px solid var(--border,#e2e8f0)',borderRadius:8,padding:'8px 14px',fontSize:12,color:'var(--muted,#64748b)',marginBottom:16,display:'flex',alignItems:'center',gap:8}}>
+        <span style={{fontSize:14}}>ℹ</span>
+        <span><strong>Single-User Instance:</strong> Uploaded resume and active profile are stored for this deployment. Ensure your Admin Token is configured in Settings.</span>
+      </div>
 
       {/* Upload box + Find My Jobs side by side */}
       <div style={{display:'grid',gridTemplateColumns:profile?'1fr 1fr':'1fr',gap:14,marginBottom:18,alignItems:'stretch'}}>
@@ -1667,7 +2279,7 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
           onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)}
           onDrop={e=>{e.preventDefault();setDrag(false);handleFile(e.dataTransfer.files[0])}}
           onClick={()=>fileRef.current.click()}>
-          <input ref={fileRef} type="file" accept=".pdf,.docx,.doc" hidden onChange={e=>handleFile(e.target.files[0])}/>
+          <input ref={fileRef} type="file" accept=".pdf,.docx" hidden onChange={e=>handleFile(e.target.files[0])}/>
           {uploading?(
             <div className="scan-wrap">
               <div className="scan-line"/>
@@ -1682,7 +2294,7 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
                 {profile?'Re-upload resume':'Drop your resume here'}
               </div>
               <div style={{fontSize:13,color:'var(--g400)',marginBottom:10}}>or click to browse files</div>
-              <span style={{background:'var(--g100)',color:'var(--g500)',fontSize:11,padding:'3px 12px',borderRadius:99,border:'1px solid var(--g200)'}}>PDF, DOCX, DOC · Max 5MB</span>
+              <span style={{background:'var(--g100)',color:'var(--g500)',fontSize:11,padding:'3px 12px',borderRadius:99,border:'1px solid var(--g200)'}}>PDF, DOCX · Max 5MB</span>
             </>
           )}
         </div>
@@ -1726,6 +2338,21 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs}){
 
       {profile&&(
         <div className="pc">
+          {profile.domain_name && (
+            <div style={{display:'inline-flex',alignItems:'center',gap:6,background:profile.is_cross_disciplinary?'#f5f3ff':(profile.is_tech_software===false?'#fffbeb':'var(--i50)'),color:profile.is_cross_disciplinary?'#6d28d9':(profile.is_tech_software===false?'#b45309':'var(--i700)'),border:`1px solid ${profile.is_cross_disciplinary?'#ddd6fe':(profile.is_tech_software===false?'#fde68a':'var(--i200)')}`,borderRadius:6,padding:'3px 10px',fontSize:11.5,fontWeight:700,marginBottom:12}}>
+              <span>{profile.is_cross_disciplinary?'⚡':(profile.is_tech_software===false?'🏛️':'💻')}</span>
+              <span>{profile.domain_name}</span>
+              {profile.completeness_score && <span style={{fontSize:10,opacity:0.7,marginLeft:4}}>• {profile.completeness_score}% Complete</span>}
+            </div>
+          )}
+          {profile.domain_guidance && (profile.is_cross_disciplinary || profile.is_tech_software===false) && (
+            <div style={{background:profile.is_cross_disciplinary?'#faf5ff':'#eff6ff',border:`1.5px solid ${profile.is_cross_disciplinary?'#d8b4fe':'#bfdbfe'}`,borderRadius:10,padding:'10px 14px',marginBottom:14,fontSize:12,color:profile.is_cross_disciplinary?'#581c87':'#1e40af',lineHeight:1.55,display:'flex',gap:8,alignItems:'flex-start'}}>
+              <span style={{fontSize:16,flexShrink:0}}>{profile.is_cross_disciplinary?'🚀':'💡'}</span>
+              <div>
+                <strong>{profile.is_cross_disciplinary?'Career Transition Track:':'Domain Guidance:'}</strong> {profile.domain_guidance}
+              </div>
+            </div>
+          )}
           <div style={{display:'flex',alignItems:'flex-start',gap:13,marginBottom:18}}>
             <div className="pc-av">{(profile.name||'U')[0]}</div>
             <div style={{flex:1}}>
@@ -1786,7 +2413,7 @@ const CAT_TABS=[
   {id:'govt',label:'Govt Internships',dot:'#d97706'},
 ];
 
-function JobsTab({showToast,mode}){
+function JobsTab({showToast,mode,pipeline}){
   const [jobs,setJobs]=useState([]);
   const [showEmailBar,setShowEmailBar]=useState(false);
   const [barEmail,setBarEmail]=useState('');
@@ -1797,9 +2424,15 @@ function JobsTab({showToast,mode}){
   const [minScore,setMinScore]=useState(0);
   const [source,setSource]=useState('');
   const [jobType,setJobType]=useState('all');
-  const [pipelineActive,setPipelineActive]=useState(false);
-  const [pipelineMsg,setPipelineMsg]=useState('');
-  const [days,setDays]=useState(()=>Number(localStorage.getItem('jobsearchy_search_days')||7));
+  const [visibleCount,setVisibleCount]=useState(30);
+  const [sortBy,setSortBy]=useState('score');
+  const fallbackPipe = usePipeline();
+  const pipe = pipeline || fallbackPipe;
+  const pipelineActive = pipe.isRunning;
+  const pipelineMsg = pipe.statusMessage;
+  const [days,setDays]=useState(()=>Number(safeGetStorage('jobsearchy_search_days', 7)));
+  const [pitchJob,setPitchJob]=useState(null);
+  const [fitJob,setFitJob]=useState(null);
 
   useEffect(()=>{
     const h=(e)=>{
@@ -1811,37 +2444,43 @@ function JobsTab({showToast,mode}){
 
   useEffect(()=>{loadJobs();},[mode,minScore,source,jobType,days]);
   useEffect(()=>{
-    const h=()=>{loadJobs();setPipelineActive(false);setPipelineMsg('');};
+    const h=()=>{loadJobs();};
     window.addEventListener('pipeline-done',h);
     return()=>window.removeEventListener('pipeline-done',h);
   },[jobType]);
+
   useEffect(()=>{
-    let iv=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s){
-        setPipelineActive(!!s.running);
-        if(s.running) setPipelineMsg(s.message||'');
-        else setPipelineMsg('');
-      }
-    },2000);
-    return()=>clearInterval(iv);
-  },[]);
+    setVisibleCount(30);
+  },[search,source,minScore,jobType,days,mode,sortBy]);
 
   async function loadJobs(overrideDays){
     setLoading(true);
-    const activeDays = overrideDays !== undefined ? overrideDays : days;
-    const p=new URLSearchParams({limit:300,min_score:minScore});
-    if(source)p.append('source',source);
-    if(activeDays)p.append('days',activeDays);
-    if(jobType&&jobType!=='all')p.append('job_type',jobType);
-    const data=await api.get(`/api/jobs?${p}`);
-    let result=Array.isArray(data)?data:[];
-    if(mode==='top')result=[...result].sort((a,b)=>(b.score||b.match_score||0)-(a.score||a.match_score||0)).filter(j=>(j.score||j.match_score||0)>=25);
-    if(mode==='saved')result=result.filter(j=>j.is_saved);
-    setJobs(result);setLoading(false);
+    try {
+      const activeDays = overrideDays !== undefined ? overrideDays : days;
+      const p=new URLSearchParams({limit:300,min_score:minScore});
+      if(source)p.append('source',source);
+      if(activeDays)p.append('days',activeDays);
+      if(jobType&&jobType!=='all')p.append('job_type',jobType);
+      const data=await api.get(`/api/jobs?${p}`);
+      let result=Array.isArray(data)?data:[];
+      if(mode==='top')result=[...result].sort((a,b)=>(b.score||b.match_score||0)-(a.score||a.match_score||0)).filter(j=>(j.score||j.match_score||0)>=25);
+      if(mode==='saved')result=result.filter(j=>j.is_saved);
+      setJobs(result);
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    } finally {
+      setLoading(false);
+    }
   }
 
-  async function handleSave(id){await api.post(`/api/jobs/${id}/save`,{});showToast('Saved!','success')}
+  async function handleSave(id){
+    try {
+      await api.post(`/api/jobs/${id}/save`,{});
+      showToast('Saved!','success');
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    }
+  }
 
   const filtered=jobs.filter(j=>{
     // Filter by job type using getJobType()
@@ -1859,6 +2498,16 @@ function JobsTab({showToast,mode}){
     return j.title?.toLowerCase().includes(s)||j.company?.toLowerCase().includes(s);
   });
 
+  const sorted = [...filtered].sort((a,b) => {
+    if (sortBy === 'date') {
+      const dateA = new Date(a.posted_date || a.created_at || 0).getTime() || 0;
+      const dateB = new Date(b.posted_date || b.created_at || 0).getTime() || 0;
+      return dateB - dateA || ((b.score || b.match_score || 0) - (a.score || a.match_score || 0));
+    }
+    return (b.score || b.match_score || 0) - (a.score || a.match_score || 0);
+  });
+  const visible = sorted.slice(0, visibleCount);
+
   const titles={all:'All Jobs',top:'Top Matches',saved:'Saved Jobs'};
   const subs={all:'All job listings found for you',top:'Best matches ranked by AI score',saved:'Jobs you bookmarked for later'};
 
@@ -1867,14 +2516,21 @@ function JobsTab({showToast,mode}){
       <div className="ph" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:12}}>
         <div>
           <div className="pt">{titles[mode]}</div>
-          <div className="ps">{subs[mode]} · <span style={{color:'var(--i600)',fontWeight:600}}>{filtered.length} results</span></div>
+          <div className="ps">{subs[mode]} · <span style={{color:'var(--i600)',fontWeight:600}}>{visible.length < sorted.length ? `${visible.length} of ${sorted.length}` : sorted.length} results</span></div>
         </div>
-        <button onClick={()=>setShowEmailBar(s=>!s)}
-          style={{background:'var(--i50)',color:'var(--i700)',border:'1.5px solid var(--i200)',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-          Email me jobs
-        </button>
-        <button onClick={async()=>{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(r.url,'_blank');else alert('No jobs yet!');}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+          {mode==='saved'&&(
+            <a href="/api/export-jobs-csv?type=saved" download className="btn btn-s" style={{fontSize:12,padding:'8px 14px',display:'inline-flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap',textDecoration:'none'}}>
+              📥 Export CSV
+            </a>
+          )}
+          <button onClick={()=>setShowEmailBar(s=>!s)}
+            style={{background:'var(--i50)',color:'var(--i700)',border:'1.5px solid var(--i200)',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+            Email me jobs
+          </button>
+          <button onClick={async()=>{try{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(safeUrl(r.url),'_blank','noopener,noreferrer');else showToast('No jobs yet!','error');}catch(e){showToast(e.message||'WhatsApp share failed','error');}}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
+        </div>
       </div>
 
       {/* Email bar */}
@@ -1892,13 +2548,18 @@ function JobsTab({showToast,mode}){
               <button onClick={async()=>{
                 if(!barEmail||barSent)return;
                 setBarSent('sending');
-                const r=await api.post('/api/send-digest',{email:barEmail,days});
-                if(r&&r.success){
-                  setBarSent(true);
-                  setTimeout(()=>{setBarSent(false);setShowEmailBar(false);},2000);
-                } else {
+                try{
+                  const r=await api.post('/api/send-digest',{email:barEmail,days});
+                  if(r&&(r.ok||r.success)){
+                    setBarSent(true);
+                    setTimeout(()=>{setBarSent(false);setShowEmailBar(false);},2000);
+                  } else {
+                    setBarSent(false);
+                    showToast(r?.reason||r?.error||'Email failed. Check Render environment variables.','error');
+                  }
+                } catch(e) {
                   setBarSent(false);
-                  alert(r?.error||'Email failed. Check Render environment variables.');
+                  showToast(e.message||'Email failed.','error');
                 }
               }} disabled={barSent==='sending'||barSent===true}
               style={{background:'#1d4ed8',color:'#fff',border:'none',borderRadius:7,padding:'7px 14px',fontSize:12,fontWeight:600,cursor:barSent?'not-allowed':'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:5,minWidth:70,justifyContent:'center'}}>
@@ -1906,7 +2567,7 @@ function JobsTab({showToast,mode}){
               </button>
             </>
           )}
-          <button onClick={()=>setShowEmailBar(false)} style={{background:'transparent',border:'none',color:'#93c5fd',cursor:'pointer',fontSize:16,padding:4}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          <button onClick={()=>setShowEmailBar(false)} aria-label="Close email alert bar" style={{background:'transparent',border:'none',color:'#93c5fd',cursor:'pointer',fontSize:16,padding:4}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
       )}
       {/* Category tabs */}
@@ -1953,6 +2614,10 @@ function JobsTab({showToast,mode}){
           <option value={50}>Score ≥ 50</option>
           <option value={65}>Score ≥ 65</option>
         </select>
+        <select className="inp" value={sortBy} onChange={e=>setSortBy(e.target.value)} style={{width:130}}>
+          <option value="score">Best Match</option>
+          <option value="date">Newest</option>
+        </select>
         <div style={{display:'inline-flex',alignItems:'center',gap:3,background:'var(--w)',padding:'3px 6px',borderRadius:8,border:'1px solid var(--g200)',marginLeft:'auto'}}>
           <span style={{fontSize:11,color:'var(--g500)',fontWeight:600,padding:'0 4px',display:'inline-flex',alignItems:'center',gap:3}}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -1962,7 +2627,7 @@ function JobsTab({showToast,mode}){
             <button key={d}
               onClick={()=>{
                 setDays(d);
-                localStorage.setItem('jobsearchy_search_days',d);
+                safeSetStorage('jobsearchy_search_days',d);
                 window.dispatchEvent(new CustomEvent('days-changed',{detail:d}));
               }}
               style={{
@@ -1978,16 +2643,41 @@ function JobsTab({showToast,mode}){
       </div>
 
       {loading?<Skels/>:
-        filtered.length===0?(
+        sorted.length===0?(
           <div className="empty">
             <div className="empty-ic" style={{fontSize:36,opacity:.25}}>{mode==='saved'?<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>:<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>}</div>
             <div className="empty-t">{mode==='saved'?'No saved jobs':'No jobs found'}</div>
             <div className="empty-s">{mode==='saved'?'Save jobs by clicking the bookmark button on any listing':'Click Find My Jobs to search across 7 platforms'}</div>
           </div>
         ):(
-          <div>{filtered.map((j,i)=><JobCard key={j.id||j.job_id||i} job={j} onSave={handleSave} idx={i}/>)}</div>
+          <div>
+            {visible.map((j,i)=>(
+              <JobCard
+                key={j.id||j.job_id||i}
+                job={j}
+                onSave={handleSave}
+                idx={i}
+                onOpenPitch={job=>setPitchJob(job)}
+                onOpenFit={job=>setFitJob(job)}
+                showToast={showToast}
+              />
+            ))}
+            {visibleCount < sorted.length && (
+              <div style={{textAlign:'center',marginTop:16,marginBottom:24}}>
+                <button
+                  className="btn btn-s"
+                  onClick={()=>setVisibleCount(c=>c+30)}
+                  style={{padding:'10px 24px',fontSize:13,fontWeight:600,borderRadius:10,background:'var(--w)',border:'1.5px solid var(--i300)',color:'var(--i700)',cursor:'pointer'}}
+                >
+                  Load more ({sorted.length - visibleCount} remaining)
+                </button>
+              </div>
+            )}
+          </div>
         )
       }
+      {pitchJob&&<AIPitchModal job={pitchJob} onClose={()=>setPitchJob(null)} showToast={showToast}/>}
+      {fitJob&&<FitBreakdownModal job={fitJob} onClose={()=>setFitJob(null)}/>}
     </div>
   );
 }
@@ -2187,7 +2877,7 @@ function DeadlineTracker({fullPage=false}){
         </label>
       </div>
       <div style={{display:'flex',flexDirection:'column',gap:10}}>
-        {hackathons.map((h,i)=>{
+        {displayedHacks.map((h,i)=>{
           const us=urgencyStyle[h.urgency];
           const ms=modeStyle[h.mode]||modeStyle.Online;
           const src=(h.source||'').toLowerCase();
@@ -2218,7 +2908,7 @@ function DeadlineTracker({fullPage=false}){
               </div>
               {h.description&&<div style={{fontSize:11,color:'var(--g400)',lineHeight:1.6,marginBottom:10,display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical',overflow:'hidden'}}>{h.description}</div>}
               {h.url&&(
-                <a href={h.url} target="_blank" rel="noreferrer" style={{display:'inline-flex',alignItems:'center',gap:5,fontSize:12,fontWeight:700,color:'#7c3aed',textDecoration:'none',background:'#faf5ff',border:'1.5px solid #e9d5ff',borderRadius:8,padding:'6px 14px',transition:'all .2s'}}
+                <a href={safeUrl(h.url)} target="_blank" rel="noreferrer" style={{display:'inline-flex',alignItems:'center',gap:5,fontSize:12,fontWeight:700,color:'#7c3aed',textDecoration:'none',background:'#faf5ff',border:'1.5px solid #e9d5ff',borderRadius:8,padding:'6px 14px',transition:'all .2s'}}
                   onMouseEnter={e=>{e.currentTarget.style.background='#7c3aed';e.currentTarget.style.color='#fff';}}
                   onMouseLeave={e=>{e.currentTarget.style.background='#faf5ff';e.currentTarget.style.color='#7c3aed';}}>
                   Register
@@ -2477,6 +3167,7 @@ const STAGE_STYLE={Applied:{bg:'#eff6ff',color:'#1d4ed8',border:'#bfdbfe',dot:'#
 
 function AppTrackerTab({showToast}){
   const [entries,setEntries]=React.useState([]);
+  const [trackerMode,setTrackerMode]=React.useState('board');
   React.useEffect(()=>{
     api.get('/api/tracker').then(d=>{if(Array.isArray(d))setEntries(d);});
   },[]);
@@ -2485,39 +3176,87 @@ function AppTrackerTab({showToast}){
   const [filter,setFilter]=React.useState('All');
   async function addEntry(){
     if(!form.company||!form.role){showToast('Company and role required','error');return;}
-    const r=await api.post('/api/tracker',form);
-    if(r.success){
-      const d=await api.get('/api/tracker');
-      if(Array.isArray(d))setEntries(d);
-      setForm({company:'',role:'',url:'',stage:'Applied',note:''});setAdding(false);
-      showToast('Application tracked!','success');
+    try {
+      const r=await api.post('/api/tracker',form);
+      if(r.success){
+        const d=await api.get('/api/tracker');
+        if(Array.isArray(d))setEntries(d);
+        setForm({company:'',role:'',url:'',stage:'Applied',note:''});setAdding(false);
+        showToast('Application tracked!','success');
+      }
+    } catch(err) {
+      showToast(err.message || 'Could not track application', 'error');
     }
   }
   async function updateStage(id,stage){
-    await fetch('/api/tracker/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({stage})});
-    setEntries(entries.map(e=>e.id===id?{...e,stage}:e));
+    try {
+      await api.patch('/api/tracker/'+id,{stage});
+      setEntries(entries.map(e=>e.id===id?{...e,stage}:e));
+      showToast('Stage updated!','success');
+    } catch(err) {
+      showToast(err.message || 'Could not update stage', 'error');
+    }
   }
   async function remove(id){
-    await fetch('/api/tracker/'+id,{method:'DELETE'});
-    setEntries(entries.filter(e=>e.id!==id));
+    try {
+      await api.delete('/api/tracker/'+id);
+      setEntries(entries.filter(e=>e.id!==id));
+      showToast('Application removed','info');
+    } catch(err) {
+      showToast(err.message || 'Could not remove application', 'error');
+    }
   }
   const counts=APP_STAGES.reduce((a,s)=>({...a,[s]:entries.filter(e=>e.stage===s).length}),{});
   const filtered=filter==='All'?entries:entries.filter(e=>e.stage===filter);
   return(
     <div className="fu">
-      <div className="ph" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between'}}>
-        <div><div className="pt">Application Tracker</div><div className="ps">Track every job you apply to · {entries.length} total</div></div>
-        <button onClick={()=>setAdding(a=>!a)} className="btn btn-p" style={{fontSize:12,padding:'8px 16px',flexShrink:0}}>{adding?'Cancel':'+ Add'}</button>
+      <div className="ph" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',flexWrap:'wrap',gap:12}}>
+        <div>
+          <div className="pt">Application Tracker</div>
+          <div className="ps">Track every job you apply to · {entries.length} total</div>
+        </div>
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+          <a href="/api/export-jobs-csv?type=tracker" download className="btn btn-s" style={{fontSize:12,padding:'7px 14px',display:'inline-flex',alignItems:'center',gap:6,textDecoration:'none'}}>
+            📥 Export CSV
+          </a>
+          <div style={{display:'inline-flex',background:'var(--g100)',borderRadius:8,padding:2}}>
+            <button
+              onClick={()=>setTrackerMode('board')}
+              style={{
+                background:trackerMode==='board'?'var(--w)':'transparent',
+                border:'none',borderRadius:6,padding:'5px 12px',fontSize:11.5,fontWeight:700,
+                color:trackerMode==='board'?'var(--i700)':'var(--g500)',cursor:'pointer',boxShadow:trackerMode==='board'?'var(--sh-sm)':'none',
+                transition:'all .15s'
+              }}
+            >
+              📋 Kanban Board
+            </button>
+            <button
+              onClick={()=>setTrackerMode('list')}
+              style={{
+                background:trackerMode==='list'?'var(--w)':'transparent',
+                border:'none',borderRadius:6,padding:'5px 12px',fontSize:11.5,fontWeight:700,
+                color:trackerMode==='list'?'var(--i700)':'var(--g500)',cursor:'pointer',boxShadow:trackerMode==='list'?'var(--sh-sm)':'none',
+                transition:'all .15s'
+              }}
+            >
+              ☰ List View
+            </button>
+          </div>
+          <button onClick={()=>setAdding(a=>!a)} className="btn btn-p" style={{fontSize:12,padding:'8px 16px',flexShrink:0}}>{adding?'Cancel':'+ Add'}</button>
+        </div>
       </div>
+
       <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:10,marginBottom:18}}>
         {APP_STAGES.map(s=>{const st=STAGE_STYLE[s];return(
-          <div key={s} onClick={()=>setFilter(f=>f===s?'All':s)} style={{background:filter===s?st.bg:'#fff',border:'1.5px solid '+(filter===s?st.border:'var(--g200)'),borderRadius:12,padding:'12px',cursor:'pointer',transition:'all .2s',textAlign:'center'}}>
+          <div key={s} onClick={()=>{setFilter(f=>f===s?'All':s);if(trackerMode==='board')setTrackerMode('list');}} style={{background:filter===s?st.bg:'var(--w)',border:'1.5px solid '+(filter===s?st.border:'var(--g200)'),borderRadius:12,padding:'12px',cursor:'pointer',transition:'all .2s',textAlign:'center'}}>
             <div style={{width:8,height:8,borderRadius:'50%',background:st.dot,margin:'0 auto 6px'}}/>
             <div style={{fontFamily:'Bricolage Grotesque',fontSize:22,fontWeight:800,color:st.color}}>{counts[s]}</div>
             <div style={{fontSize:10,color:'var(--g400)',fontWeight:600,marginTop:2}}>{s}</div>
           </div>
         );})}
       </div>
+
       {adding&&(
         <div style={{background:'var(--i50)',border:'1.5px solid var(--i200)',borderRadius:14,padding:'18px',marginBottom:18,animation:'fadeUp .3s ease'}}>
           <div style={{fontFamily:'Bricolage Grotesque',fontSize:14,fontWeight:700,color:'var(--g900)',marginBottom:12}}>New Application</div>
@@ -2533,35 +3272,91 @@ function AppTrackerTab({showToast}){
           <button onClick={addEntry} className="btn btn-p" style={{fontSize:13,padding:'9px 22px'}}>Save</button>
         </div>
       )}
-      <div style={{display:'flex',gap:6,marginBottom:14,flexWrap:'wrap'}}>
-        {['All',...APP_STAGES].map(s=>{const st=STAGE_STYLE[s];return(
-          <button key={s} onClick={()=>setFilter(s)} style={{padding:'4px 12px',borderRadius:99,fontSize:11,fontWeight:600,cursor:'pointer',border:'1.5px solid',transition:'all .15s',fontFamily:'Inter',borderColor:filter===s?(st?.border||'var(--i400)'):'var(--g200)',background:filter===s?(st?.bg||'var(--i50)'):'transparent',color:filter===s?(st?.color||'var(--i700)'):'var(--g500)'}}>{s}{s!=='All'?' ('+counts[s]+')':' ('+entries.length+')'}</button>
-        );})}
-      </div>
-      {filtered.length===0?(
-        <div className="empty"><div className="empty-ic" style={{fontSize:36,opacity:.25}}><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="2"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="12" y2="16"/></svg></div><div className="empty-t">{entries.length===0?'No applications yet':'Nothing in this stage'}</div><div className="empty-s">{entries.length===0?'Click + Add to start tracking':'Switch filter to see other stages'}</div></div>
-      ):filtered.map(e=>{const st=STAGE_STYLE[e.stage];return(
-        <div key={e.id} style={{background:'#fff',border:'1.5px solid var(--g200)',borderRadius:14,padding:'16px 18px',marginBottom:10,animation:'fadeUp .3s ease'}}>
-          <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:12}}>
-            <div style={{flex:1,minWidth:0}}>
-              <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:3,flexWrap:'wrap'}}>
-                <span style={{fontFamily:'Bricolage Grotesque',fontSize:15,fontWeight:800,color:'var(--g900)'}}>{e.company}</span>
-                <span style={{fontSize:12,color:'var(--g500)'}}>·</span>
-                <span style={{fontSize:13,color:'var(--g600)',fontWeight:500}}>{e.role}</span>
+
+      {trackerMode==='board'?(
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(230px, 1fr))',gap:14,alignItems:'flex-start'}}>
+          {APP_STAGES.map(s=>{
+            const st=STAGE_STYLE[s];
+            const stageItems=entries.filter(e=>e.stage===s);
+            return(
+              <div key={s} style={{background:'var(--g50,#f8fafc)',borderRadius:14,border:'1.5px solid var(--g200)',padding:'12px',minHeight:360,display:'flex',flexDirection:'column'}}>
+                <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12,paddingBottom:8,borderBottom:'1.5px solid var(--g200)'}}>
+                  <div style={{display:'flex',alignItems:'center',gap:7}}>
+                    <span style={{width:8,height:8,borderRadius:'50%',background:st.dot}}/>
+                    <span style={{fontFamily:'Bricolage Grotesque',fontSize:13,fontWeight:800,color:'var(--g900)'}}>{s}</span>
+                  </div>
+                  <span style={{fontSize:11,fontWeight:700,background:st.bg,color:st.color,border:`1px solid ${st.border}`,borderRadius:99,padding:'2px 8px'}}>
+                    {stageItems.length}
+                  </span>
+                </div>
+                <div style={{display:'flex',flexDirection:'column',gap:9,flex:1}}>
+                  {stageItems.length===0?(
+                    <div style={{textAlign:'center',padding:'36px 10px',color:'var(--g400)',fontSize:11.5,fontStyle:'italic',border:'1.5px dashed var(--g200)',borderRadius:10,background:'var(--w)'}}>
+                      No jobs in {s}
+                    </div>
+                  ):(
+                    stageItems.map(e=>(
+                      <div key={e.id} style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:11,padding:'12px 13px',boxShadow:'0 1px 3px rgba(0,0,0,.04)'}}>
+                        <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:8,marginBottom:4}}>
+                          <span style={{fontFamily:'Bricolage Grotesque',fontSize:13.5,fontWeight:800,color:'var(--g900)',lineHeight:1.2}}>{e.company}</span>
+                          <button onClick={()=>remove(e.id)} aria-label="Delete application" style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:13,padding:0}} title="Delete">✕</button>
+                        </div>
+                        <div style={{fontSize:11.5,fontWeight:600,color:'var(--i600)',marginBottom:5}}>{e.role}</div>
+                        {e.note&&<div style={{fontSize:10.5,color:'var(--g500)',fontStyle:'italic',marginBottom:6,background:'var(--g50)',padding:'4px 6px',borderRadius:5}}>"{e.note}"</div>}
+                        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',paddingTop:6,borderTop:'1px solid var(--g100)',marginTop:4}}>
+                          <span style={{fontSize:9.5,color:'var(--g400)'}}>{e.applied_at||e.date||''}</span>
+                          <select value={e.stage} onChange={ev=>updateStage(e.id,ev.target.value)} style={{fontSize:10,fontWeight:700,padding:'2px 6px',borderRadius:6,border:'1px solid '+st.border,background:st.bg,color:st.color,cursor:'pointer',outline:'none'}}>
+                            {APP_STAGES.map(stg=><option key={stg}>{stg}</option>)}
+                          </select>
+                        </div>
+                        {e.url&&(
+                          <div style={{marginTop:5}}>
+                            <a href={safeUrl(e.url)} target="_blank" rel="noreferrer" style={{fontSize:10,color:'var(--i600)',fontWeight:600,textDecoration:'none',display:'inline-flex',alignItems:'center',gap:3}}>
+                              View posting ↗
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-              <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                <span style={{fontSize:10,color:'var(--g400)'}}>{e.applied_at||e.date||''}</span>
-                {e.note&&<span style={{fontSize:11,color:'var(--g500)',fontStyle:'italic'}}>"{e.note}"</span>}
-                {e.url&&<a href={e.url} target="_blank" rel="noreferrer" style={{fontSize:11,color:'var(--i600)',fontWeight:600,textDecoration:'none'}}>View posting</a>}
-              </div>
-            </div>
-            <div style={{display:'flex',alignItems:'center',gap:8,flexShrink:0}}>
-              <select value={e.stage} onChange={ev=>updateStage(e.id,ev.target.value)} style={{fontSize:11,fontWeight:700,padding:'4px 10px',borderRadius:8,border:'1.5px solid '+st.border,background:st.bg,color:st.color,cursor:'pointer',fontFamily:'Inter',outline:'none'}}>{APP_STAGES.map(s=><option key={s}>{s}</option>)}</select>
-              <button onClick={()=>remove(e.id)} style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:16,padding:'2px 4px'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
-            </div>
-          </div>
+            );
+          })}
         </div>
-      );})}
+      ):(
+        <>
+          <div style={{display:'flex',gap:6,marginBottom:14,flexWrap:'wrap'}}>
+            {['All',...APP_STAGES].map(s=>{const st=STAGE_STYLE[s];return(
+              <button key={s} onClick={()=>setFilter(s)} style={{padding:'4px 12px',borderRadius:99,fontSize:11,fontWeight:600,cursor:'pointer',border:'1.5px solid',transition:'all .15s',fontFamily:'Inter',borderColor:filter===s?(st?.border||'var(--i400)'):'var(--g200)',background:filter===s?(st?.bg||'var(--i50)'):'transparent',color:filter===s?(st?.color||'var(--i700)'):'var(--g500)'}}>{s}{s!=='All'?' ('+counts[s]+')':' ('+entries.length+')'}</button>
+            );})}
+          </div>
+          {filtered.length===0?(
+            <div className="empty"><div className="empty-ic" style={{fontSize:36,opacity:.25}}><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="2"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="12" y2="16"/></svg></div><div className="empty-t">{entries.length===0?'No applications yet':'Nothing in this stage'}</div><div className="empty-s">{entries.length===0?'Click + Add to start tracking':'Switch filter to see other stages'}</div></div>
+          ):filtered.map(e=>{const st=STAGE_STYLE[e.stage];return(
+            <div key={e.id} style={{background:'#fff',border:'1.5px solid var(--g200)',borderRadius:14,padding:'16px 18px',marginBottom:10,animation:'fadeUp .3s ease'}}>
+              <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:12}}>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:3,flexWrap:'wrap'}}>
+                    <span style={{fontFamily:'Bricolage Grotesque',fontSize:15,fontWeight:800,color:'var(--g900)'}}>{e.company}</span>
+                    <span style={{fontSize:12,color:'var(--g500)'}}>·</span>
+                    <span style={{fontSize:13,color:'var(--g600)',fontWeight:500}}>{e.role}</span>
+                  </div>
+                  <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                    <span style={{fontSize:10,color:'var(--g400)'}}>{e.applied_at||e.date||''}</span>
+                    {e.note&&<span style={{fontSize:11,color:'var(--g500)',fontStyle:'italic'}}>"{e.note}"</span>}
+                    {e.url&&<a href={safeUrl(e.url)} target="_blank" rel="noreferrer" style={{fontSize:11,color:'var(--i600)',fontWeight:600,textDecoration:'none'}}>View posting</a>}
+                  </div>
+                </div>
+                <div style={{display:'flex',alignItems:'center',gap:8,flexShrink:0}}>
+                  <select value={e.stage} onChange={ev=>updateStage(e.id,ev.target.value)} style={{fontSize:11,fontWeight:700,padding:'4px 10px',borderRadius:8,border:'1.5px solid '+st.border,background:st.bg,color:st.color,cursor:'pointer',fontFamily:'Inter',outline:'none'}}>{APP_STAGES.map(s=><option key={s}>{s}</option>)}</select>
+                  <button onClick={()=>remove(e.id)} aria-label="Delete application" style={{background:'transparent',border:'none',color:'var(--g300)',cursor:'pointer',fontSize:16,padding:'2px 4px'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+                </div>
+              </div>
+            </div>
+          );})}
+        </>
+      )}
     </div>
   );
 }
@@ -2629,6 +3424,15 @@ function SkillFlashCards({skills,visible,onDismiss}){
     setDismissed(false);setMinimized(false);setCurrent(0);setFlipped(false);setSearch('');setActiveCat('All');
   },[visible]);
 
+  React.useEffect(()=>{
+    if(!visible||dismissed)return;
+    const handleKeyDown = (e) => {
+      if(e.key === 'Escape') onDismiss();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [visible, dismissed, onDismiss]);
+
   const cats=['All',...[...new Set(ALL_CARDS.map(c=>c.cat))]];
   const filtered=ALL_CARDS.filter(c=>{
     const matchCat=activeCat==='All'||c.cat===activeCat;
@@ -2644,7 +3448,7 @@ function SkillFlashCards({skills,visible,onDismiss}){
 
   if(minimized)return(
     <div style={{position:'fixed',bottom:20,right:20,zIndex:500,animation:'fadeUp .3s ease'}}>
-      <button onClick={()=>setMinimized(false)} style={{
+      <button onClick={()=>setMinimized(false)} aria-label="Show skill flashcards" style={{
         background:'linear-gradient(135deg,#1e1b4b,#4338ca)',
         border:'none',borderRadius:14,padding:'10px 18px',
         display:'flex',alignItems:'center',gap:8,cursor:'pointer',
@@ -2659,7 +3463,7 @@ function SkillFlashCards({skills,visible,onDismiss}){
 
   return(
     <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,0.65)',zIndex:400,display:'flex',alignItems:'center',justifyContent:'center',padding:16,animation:'fadeIn .2s ease'}}>
-      <div style={{background:'#fff',borderRadius:24,width:'100%',maxWidth:560,maxHeight:'88vh',display:'flex',flexDirection:'column',boxShadow:'0 25px 60px rgba(0,0,0,.3)',animation:'fadeUp .35s cubic-bezier(.16,1,.3,1)',overflow:'hidden'}}>
+      <div role="dialog" aria-modal="true" style={{background:'#fff',borderRadius:24,width:'100%',maxWidth:560,maxHeight:'88vh',display:'flex',flexDirection:'column',boxShadow:'0 25px 60px rgba(0,0,0,.3)',animation:'fadeUp .35s cubic-bezier(.16,1,.3,1)',overflow:'hidden'}}>
         {/* Header */}
         <div style={{background:'linear-gradient(135deg,#1e1b4b,#4338ca)',padding:'20px 22px 16px',flexShrink:0}}>
           <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',marginBottom:12}}>
@@ -2669,8 +3473,8 @@ function SkillFlashCards({skills,visible,onDismiss}){
               <div style={{fontSize:11,color:'rgba(255,255,255,.5)',marginTop:3}}>{sorted.length} cards · tap a card to flip it</div>
             </div>
             <div style={{display:'flex',gap:6,marginTop:2}}>
-              <button onClick={()=>setMinimized(true)} style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,padding:'6px 10px',fontSize:11,color:'rgba(255,255,255,.8)',cursor:'pointer',fontWeight:600}}>— hide</button>
-              <button onClick={onDismiss} style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,width:30,height:30,fontSize:13,color:'rgba(255,255,255,.8)',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'}}>
+              <button onClick={()=>setMinimized(true)} aria-label="Minimize flashcards" style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,padding:'6px 10px',fontSize:11,color:'rgba(255,255,255,.8)',cursor:'pointer',fontWeight:600}}>— hide</button>
+              <button onClick={onDismiss} aria-label="Close flashcards" style={{background:'rgba(255,255,255,.12)',border:'none',borderRadius:8,width:30,height:30,fontSize:13,color:'rgba(255,255,255,.8)',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'}}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
               </button>
             </div>
@@ -2782,17 +3586,20 @@ function SkillFlashCards({skills,visible,onDismiss}){
   );
 }
 
-function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
-  const [status,setStatus]=useState({running:false,message:'',progress:0});
+function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
+  const localPipe = usePipeline();
+  const pipe = pipeline || localPipe;
+  const { isRunning, statusMessage, progress, status, startPipeline, cancelPipeline } = pipe;
+
   const funRef=useRef();
   const [email,setEmail]=useState(profile?.email||'');
   const [sending,setSending]=useState(false);
-  const [days,setDays]=useState(()=>Number(localStorage.getItem('jobsearchy_search_days')||7));
+  const [days,setDays]=useState(()=>Number(safeGetStorage('jobsearchy_search_days', 7)));
 
   function changeDays(val){
     const v=Number(val);
     setDays(v);
-    localStorage.setItem('jobsearchy_search_days',v);
+    safeSetStorage('jobsearchy_search_days',v);
     window.dispatchEvent(new CustomEvent('days-changed',{detail:v}));
   }
 
@@ -2801,25 +3608,9 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
     window.addEventListener('days-changed',h);
     return()=>window.removeEventListener('days-changed',h);
   },[days]);
-  const ivRef=useRef();
+
   const chips=[1,5,10,15,20,30];
   const profileSkills=profile?.skills?.technical||[];
-
-  useEffect(()=>{
-    // Always-on poll — catches pipelines started from ANY button (ResumeTab or PipelinePanel)
-    const poll=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s&&!s.error) setStatus(s);
-    },1500);
-    // Listen for pipeline-done from any source
-    const onDone=()=>{
-      clearInterval(ivRef.current);clearInterval(funRef.current);
-      setFunMsg('Done! Jobs are ready.');
-      setTimeout(()=>setFunMsg(''),3000);
-    };
-    window.addEventListener('pipeline-done',onDone);
-    return()=>{clearInterval(poll);window.removeEventListener('pipeline-done',onDone);};
-  },[]);
 
   function pct(){return Math.round(((days-1)/29)*100)+'%'}
 
@@ -2837,32 +3628,52 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
     'Matching skills to jobs...',
   ];
 
+  useEffect(()=>{
+    const onDone=()=>{
+      if(funRef.current) clearInterval(funRef.current);
+      setFunMsg('Done! Jobs are ready.');
+      setTimeout(()=>setFunMsg(''),3000);
+    };
+    window.addEventListener('pipeline-done',onDone);
+    return()=>{
+      if(funRef.current) clearInterval(funRef.current);
+      window.removeEventListener('pipeline-done',onDone);
+    };
+  },[]);
+
   async function run(){
-    const r=await api.post('/api/run-pipeline',{days});
-    if(r.error){showToast(r.error,'error');return;}
-    showToast('Pipeline started','info');
-    // Rotate fun messages every 2.5s
-    let mi=0;setFunMsg(funMsgs[0]);
-    funRef.current=setInterval(()=>{mi=(mi+1)%funMsgs.length;setFunMsg(funMsgs[mi]);},2500);
-    ivRef.current=setInterval(async()=>{
-      const s=await api.get('/api/pipeline-status');
-      if(s&&!s.error){
-        setStatus(s);
-        if(!s.running){
-          clearInterval(ivRef.current);
-          clearInterval(funRef.current);
-          setFunMsg('Done! Jobs are ready.');
-          setTimeout(()=>{setFunMsg('');setStatus(st=>({...st,progress:0}));},3000);
-          showToast(s.message,'success');
-          window.dispatchEvent(new CustomEvent('pipeline-done'));
-        }
-      }
-    },1500);
+    try {
+      await startPipeline(days);
+      showToast('Pipeline started','info');
+      let mi=0;setFunMsg(funMsgs[0]);
+      if(funRef.current) clearInterval(funRef.current);
+      funRef.current=setInterval(()=>{mi=(mi+1)%funMsgs.length;setFunMsg(funMsgs[mi]);},2500);
+    } catch(err) {
+      showToast(err.message || 'Could not reach server', 'error');
+    }
+  }
+
+  async function handleReset(){
+    try {
+      await cancelPipeline();
+      if(funRef.current) clearInterval(funRef.current);
+      setFunMsg('');
+      showToast('Pipeline reset','info');
+    } catch(err) {
+      showToast(err.message || 'Reset failed', 'error');
+    }
   }
 
   async function sendDigest(){
-    setSending(true);const r=await api.post('/api/send-digest',{email,days});setSending(false);
-    r.error?showToast(r.error,'error'):showToast('Digest sent!','success');
+    setSending(true);
+    try {
+      const r=await api.post('/api/send-digest',{email,days});
+      showToast('Digest sent!','success');
+    } catch(err) {
+      showToast(err.message || 'Send failed', 'error');
+    } finally {
+      setSending(false);
+    }
   }
 
   return(
@@ -2900,14 +3711,7 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
             {status.running?<><span className="spinner"/>Running…</>:(<><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{display:"inline-block",verticalAlign:"-1px",marginRight:6}}><path d="M8 5v14l11-7z"/></svg>Run Pipeline</>)}
           </button>
           {status.running&&(
-            <button onClick={async()=>{
-              await api.post('/api/pipeline-reset',{});
-              setStatus({running:false,message:'Reset.',progress:0});
-              clearInterval(ivRef.current);
-              clearInterval(funRef.current);
-              setFunMsg('');
-              showToast('Pipeline reset','info');
-            }} style={{
+            <button onClick={handleReset} style={{
               padding:'0 12px',background:'#fef2f2',color:'#b91c1c',
               border:'1.5px solid #fca5a5',borderRadius:10,
               fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'Inter',
@@ -2975,7 +3779,7 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile}){
         </button>
         <button onClick={async()=>{
           const r=await api.post('/api/whatsapp-share',{});
-          if(r.url){window.open(r.url,'_blank');}
+          if(r.url){window.open(safeUrl(r.url),'_blank');}
           else showToast('No jobs to share yet','error');
         }} style={{width:'100%',padding:'8px',fontSize:12,fontWeight:600,background:'#22c55e',color:'#fff',border:'none',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:6,fontFamily:'Inter'}}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="#fff" style={{flexShrink:0}}><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg>
@@ -3010,6 +3814,7 @@ const ICONS={
   </svg>,
   gap:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M8 2v4M8 10v4M2 8h4M10 8h4"/><circle cx="8" cy="8" r="2"/></svg>,
   deadlines:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/></svg>,
+  settings:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg>,
 };
 
 const DEMO_PROFILE = {
@@ -3066,50 +3871,131 @@ function ThemeSwitcher({theme, onSelectTheme}){
   );
 }
 
+function SettingsTab({showToast}){
+  const [token, setToken] = useState(() => safeGetStorage('admin_token', ''));
+  const [saved, setSaved] = useState(false);
+
+  const handleSave = () => {
+    const cleanToken = token.trim();
+    if(cleanToken){
+      safeSetStorage('admin_token', cleanToken);
+      showToast('Admin Token saved in browser localStorage', 'success');
+    } else {
+      safeRemoveStorage('admin_token');
+      showToast('Admin Token cleared from browser', 'info');
+    }
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  };
+
+  return (
+    <div style={{maxWidth:680,margin:'0 auto',padding:'24px 16px',display:'flex',flexDirection:'column',gap:20}} className="fu">
+      <div style={{background:'var(--surface,#fff)',border:'1px solid var(--border,#e2e8f0)',borderRadius:12,padding:'24px',boxShadow:'0 1px 3px rgba(0,0,0,0.05)'}}>
+        <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:12}}>
+          <div style={{background:'var(--i100,#eff6ff)',color:'var(--i600,#2563eb)',borderRadius:8,padding:8,display:'flex',alignItems:'center',justifyContent:'center'}}>
+            {ICONS.settings}
+          </div>
+          <div>
+            <h2 style={{fontSize:18,fontWeight:700,margin:0,color:'var(--text,#0f172a)'}}>Instance Settings & Security</h2>
+            <div style={{fontSize:12,color:'var(--muted,#64748b)'}}>Configure administration secrets and system security controls</div>
+          </div>
+        </div>
+
+        <div style={{background:'var(--w100,#fef3c7)',border:'1px solid var(--w300,#fde68a)',color:'var(--w800,#92400e)',borderRadius:8,padding:'12px 16px',fontSize:13,lineHeight:1.5,marginBottom:20}}>
+          <strong>Single-User Instance:</strong> JobSearchy is currently configured for a single administrator/user. Profiles and resumes uploaded here are tied to this instance.
+        </div>
+
+        <div style={{display:'flex',flexDirection:'column',gap:8}}>
+          <label style={{fontSize:13,fontWeight:600,color:'var(--text,#0f172a)'}}>
+            Admin Secret Token (ADMIN_TOKEN)
+          </label>
+          <div style={{fontSize:12,color:'var(--muted,#64748b)',marginBottom:4}}>
+            Matches the <code>ADMIN_TOKEN</code> environment variable configured in production. Required to access candidate profile, upload resumes, chat with Joby Copilot, and trigger email digests.
+          </div>
+          <div style={{display:'flex',gap:10}}>
+            <input
+              type="password"
+              placeholder="Paste your ADMIN_TOKEN here..."
+              value={token}
+              onChange={e => setToken(e.target.value)}
+              style={{flex:1,padding:'10px 14px',borderRadius:8,border:'1px solid var(--border,#cbd5e1)',fontSize:13,fontFamily:'monospace',background:'var(--bg,#f8fafc)',color:'var(--text,#0f172a)'}}
+            />
+            <button
+              onClick={handleSave}
+              className="btn btn-p"
+              style={{padding:'10px 20px',fontSize:13,fontWeight:600}}
+            >
+              {saved ? '✓ Saved' : 'Save Token'}
+            </button>
+          </div>
+          {token && (
+            <div style={{fontSize:12,color:'#16a34a',display:'flex',alignItems:'center',gap:6,marginTop:6}}>
+              <span>●</span> Active Token Saved: Requests to protected routes will automatically include <code>X-Admin-Token</code>.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App(){
   const [view,setView]=useState('hero');
   const [tab,setTab]=useState('resume');
   const [profile,setProfile]=useState(null);
   const [toast,setToast]=useState(null);
   const [showEmailPopup,setShowEmailPopup]=useState(false);
-  const [appPipelineRunning,setAppPipelineRunning]=useState(false);
   const [popupEmail,setPopupEmail]=useState('');
   const [popupSent,setPopupSent]=useState(false);
   const [popupSending,setPopupSending]=useState(false);
   const [showFlashCards,setShowFlashCards]=useState(false);
 
-  const [theme,setThemeState]=useState(()=>{
-    try{
-      return localStorage.getItem('jobsearchy_theme')||'obsidian-dark';
-    }catch(e){
-      return 'obsidian-dark';
+  const pipeline = usePipeline({
+    onDone: (s) => {
+      setShowFlashCards(false);
+      setTab('top');
+      setTimeout(() => setShowEmailPopup(true), 1500);
+      showToast(s.message || 'Pipeline finished!', 'success');
     }
   });
 
+  const [theme,setThemeState]=useState(()=>safeGetStorage('jobsearchy_theme', 'obsidian-dark'));
+
   const changeTheme=(newTheme)=>{
     setThemeState(newTheme);
-    try{
-      localStorage.setItem('jobsearchy_theme',newTheme);
-    }catch(e){}
-    document.documentElement.setAttribute('data-theme',newTheme);
+    safeSetStorage('jobsearchy_theme', newTheme);
+    document.documentElement.setAttribute('data-theme', newTheme);
   };
 
   useEffect(()=>{
     document.documentElement.setAttribute('data-theme',theme);
   },[theme]);
 
-  const showToast=(msg,type='info')=>setToast({msg,type,id:Date.now()});
+  const showToast=(msg,type='info',action=null,actionLabel=null)=>setToast({msg,type,action,actionLabel,id:Date.now()});
+  window.showToast = showToast;
 
-  // Don't auto-load last person's profile — privacy
   useEffect(()=>{
-    api.get('/api/pipeline-status').catch(()=>{});
-    // Listen for pipeline done from PipelinePanel too
-    const h=()=>{setTimeout(()=>setShowEmailPopup(true),1500);};
-    window.addEventListener('pipeline-done',h);
     const hf=()=>setShowFlashCards(true);
     window.addEventListener('open-flashcards',hf);
-    return()=>{window.removeEventListener('pipeline-done',h);window.removeEventListener('open-flashcards',hf);};
+    return()=>window.removeEventListener('open-flashcards',hf);
   },[]);
+
+  useEffect(()=>{
+    api.get('/api/profile')
+      .then(p => { if (p && p.name) setProfile(p); })
+      .catch(() => {});
+  },[]);
+
+  useEffect(()=>{
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (showEmailPopup) { setShowEmailPopup(false); setTab('top'); }
+        if (showFlashCards) setShowFlashCards(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showEmailPopup, showFlashCards]);
 
   const navItems=[
     {id:'resume',label:'Resume',icon:ICONS.resume},
@@ -3121,6 +4007,7 @@ function App(){
     {id:'career',label:'Career GPS',icon:ICONS.career},
     {id:'deadlines',label:'Hackathons',icon:ICONS.deadlines},
     {id:'gapanalysis',label:'Skill Gaps',icon:ICONS.gap},
+    {id:'settings',label:'Settings',icon:ICONS.settings},
   ];
 
   const showPanel=['all','top','saved','tracker','deadlines','gapanalysis'].includes(tab);
@@ -3165,7 +4052,7 @@ function App(){
           </div>
         </nav>
         <Hero onStart={()=>setView('app')}/>
-        {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} onClose={()=>setToast(null)}/>}
+        {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} action={toast.action} actionLabel={toast.actionLabel} onClose={()=>setToast(null)}/>}
       </>
     );
   }
@@ -3228,7 +4115,7 @@ function App(){
         </div>
         <div className="main">
           <div className="pg">
-            {tab==='resume'&&<ResumeTab profile={profile} setProfile={setProfile} showToast={showToast}
+            {tab==='resume'&&<ResumeTab profile={profile} setProfile={setProfile} showToast={showToast} pipeline={pipeline}
               onGoToJobs={(state,msg)=>{
                 if(state==="running"){setTab("all");setTimeout(()=>setShowFlashCards(true),800);}
                 if(state==="done"){
@@ -3239,46 +4126,41 @@ function App(){
                 }
               }}
             />}
-            {tab==='all'&&<JobsTab showToast={showToast} mode="all"/>}
-            {tab==='top'&&<JobsTab showToast={showToast} mode="top"/>}
-            {tab==='saved'&&<JobsTab showToast={showToast} mode="saved"/>}
+            {tab==='all'&&<JobsTab showToast={showToast} mode="all" pipeline={pipeline}/>}
+            {tab==='top'&&<JobsTab showToast={showToast} mode="top" pipeline={pipeline}/>}
+            {tab==='saved'&&<JobsTab showToast={showToast} mode="saved" pipeline={pipeline}/>}
             {tab==='analytics'&&<AnalyticsTab/>}
             {tab==='tracker'&&<AppTrackerTab showToast={showToast}/>}
             {tab==='career'&&<CareerGPSTab profile={profile}/>}
             {tab==='deadlines'&&<DeadlinePage/>}
             {tab==='gapanalysis'&&<GapAnalysisPage profile={profile}/>}
+            {tab==='settings'&&<SettingsTab showToast={showToast}/>}
           </div>
         </div>
         {showPanel&&<PipelinePanel showToast={showToast}
               profile={profile}
+              pipeline={pipeline}
               onFindJobs={profile?async()=>{
-                setAppPipelineRunning(true);
                 setTab("all");
                 setTimeout(()=>setShowFlashCards(true),800);
-                const r=await api.post('/api/run-pipeline',{days:7});
-                if(r.error){showToast(r.error,'error');setAppPipelineRunning(false);return;}
-                showToast('Searching jobs...','info');
-                const iv=setInterval(async()=>{
-                  const s=await api.get('/api/pipeline-status');
-                  if(s&&!s.running){
-                    clearInterval(iv);setAppPipelineRunning(false);setTab("top");
-                    setShowFlashCards(false);
-                    window.dispatchEvent(new CustomEvent('pipeline-done'));
-                    showToast(s.message,'success');
-                    setTimeout(()=>setShowEmailPopup(true),1500);
-                  }
-                },1500);
+                try {
+                  await pipeline.startPipeline(7);
+                  showToast('Searching jobs...','info');
+                } catch(err) {
+                  setShowFlashCards(false);
+                  showToast(err.message || 'Could not reach server', 'error');
+                }
               }:null}
-              findRunning={appPipelineRunning}
+              findRunning={pipeline.isRunning}
             />}
       </div>
-      {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} onClose={()=>setToast(null)}/>}
+      {toast&&<Toast key={toast.id} msg={toast.msg} type={toast.type} action={toast.action} actionLabel={toast.actionLabel} onClose={()=>setToast(null)}/>}
       <SkillFlashCards skills={profile?.skills?.technical||[]} visible={showFlashCards} onDismiss={()=>setShowFlashCards(false)}/>
       {/* Email notification popup */}
       {showEmailPopup&&(
         <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,0.65)',backdropFilter:'blur(4px)',zIndex:200,display:'flex',alignItems:'center',justifyContent:'center',animation:'fadeIn .2s ease'}}>
           <div style={{background:'var(--w)',border:'1px solid var(--g200)',borderRadius:20,padding:'32px',width:420,boxShadow:'var(--sh-xl)',position:'relative',animation:'fadeUp .3s cubic-bezier(.16,1,.3,1)'}}>
-            <button onClick={()=>{setShowEmailPopup(false);setTab('top');}} style={{position:'absolute',top:14,right:14,background:'var(--g100)',border:'none',borderRadius:'50%',width:28,height:28,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+            <button onClick={()=>{setShowEmailPopup(false);setTab('top');}} aria-label="Close email notification popup" style={{position:'absolute',top:14,right:14,background:'var(--g100)',border:'none',borderRadius:'50%',width:28,height:28,cursor:'pointer',fontSize:14,color:'var(--g500)',display:'flex',alignItems:'center',justifyContent:'center'}}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px"}}><path d="M18 6L6 18M6 6l12 12"/></svg></button>
             {popupSent?(
               <div style={{textAlign:'center',padding:'16px 0'}}>
                 
@@ -3315,10 +4197,14 @@ function App(){
                   style={{marginBottom:10,fontSize:13}}
                   onKeyDown={async e=>{
                     if(e.key==='Enter'&&popupEmail){
-                      const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
-                      const r=await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
-                      if(r&&r.success) setPopupSent(true);
-                      else showToast(r?.error||'Email failed','error');
+                      try {
+                        const savedDays = Number(safeGetStorage('jobsearchy_search_days', 7));
+                        await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
+                        setPopupSent(true);
+                        showToast('Digest sent!','success');
+                      } catch(err) {
+                        showToast(err.message || 'Email failed','error');
+                      }
                     }
                   }}
                 />
@@ -3327,10 +4213,16 @@ function App(){
                     if(!popupEmail){showToast('Enter your email','error');return;}
                     if(popupSending)return;
                     setPopupSending(true);
-                    const savedDays = Number(localStorage.getItem('jobsearchy_search_days') || 7);
-                    await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
-                    setPopupSending(false);
-                    setPopupSent(true);
+                    try {
+                      const savedDays = Number(safeGetStorage('jobsearchy_search_days', 7));
+                      await api.post('/api/send-digest',{email:popupEmail,days:savedDays});
+                      setPopupSent(true);
+                      showToast('Digest sent!','success');
+                    } catch(err) {
+                      showToast(err.message || 'Email failed','error');
+                    } finally {
+                      setPopupSending(false);
+                    }
                   }} disabled={popupSending} style={{flex:1,background:popupSending?'#6366f1':'var(--i600)',color:'#fff',border:'none',borderRadius:9,padding:'11px',fontSize:14,fontWeight:600,cursor:popupSending?'not-allowed':'pointer',fontFamily:'Bricolage Grotesque',display:'flex',alignItems:'center',justifyContent:'center',gap:8,opacity:popupSending?0.8:1}}>
                     {popupSending?<><span className="spinner"/>Sending...</>:'Send me the jobs'}
                   </button>

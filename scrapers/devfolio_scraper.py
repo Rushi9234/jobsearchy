@@ -3,6 +3,7 @@ Devfolio scraper — hackathons for developers
 """
 import requests
 import time
+import hashlib
 from datetime import datetime
 from typing import Optional
 
@@ -15,7 +16,22 @@ HEADERS = {
 GRAPHQL_URL = "https://api.devfolio.co/api/hackathons"
 
 
+def _generate_devfolio_id(title: str, url: str = "") -> str:
+    """
+    Generates a stable, deterministic ID for Devfolio hackathons.
+    Prefers slug from event URL, falling back to a deterministic sha1 hash of title.
+    Never uses random Python hash() which changes per process.
+    """
+    if url and "/hackathons/" in url:
+        slug = url.rstrip("/").split("/")[-1].strip().lower()
+        if slug and slug != "hackathons":
+            return f"devfolio_{slug}"
+    stable_hash = hashlib.sha1(title.strip().lower().encode("utf-8")).hexdigest()[:12]
+    return f"devfolio_{stable_hash}"
+
+
 def scrape_devfolio(keywords: Optional[list] = None, pages: int = 3) -> list[dict]:
+
     """
     Scrape Devfolio for open hackathons.
     """
@@ -116,7 +132,7 @@ def _scrape_devfolio_fallback() -> list[dict]:
                 url = f"https://devfolio.co{url}"
 
             jobs.append({
-                "job_id": f"devfolio_{hash(title)}",
+                "job_id": _generate_devfolio_id(title, url),
                 "source": "devfolio",
                 "title": f"{title} Hackathon",
                 "company": "Devfolio",

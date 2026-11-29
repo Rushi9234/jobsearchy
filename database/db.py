@@ -11,18 +11,17 @@ import logging
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Generator, Any
+from typing import Optional, Generator, Any, Union
 
-DB_PATH = Path(__file__).resolve().parent.parent / "searchy.db"
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "searchy.db"
+DB_PATH = Path(os.environ.get("SEARCHY_DB", str(DEFAULT_DB_PATH)))
 logger = logging.getLogger(__name__)
 
 
-@contextmanager
-def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
+def _connect(db_path: Optional[str] = None):
     """
-    Thread-safe connection context manager.
-    If TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are set, connects to Turso Cloud (LibSQL)
-    so data survives container restarts on Render. Otherwise falls back to local searchy.db.
+    Creates and returns a connection. Tries Turso Cloud first if configured,
+    falling back to local SQLite on import or connection errors.
     """
     turso_url = os.getenv("TURSO_DATABASE_URL")
     turso_token = os.getenv("TURSO_AUTH_TOKEN")
@@ -32,21 +31,13 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
             import libsql_experimental as libsql
             conn = libsql.connect(database=turso_url, auth_token=turso_token)
             conn.row_factory = sqlite3.Row
-            try:
-                yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
-            return
+            return conn
         except ImportError:
             logger.debug("[DB] libsql_experimental not installed. Using local SQLite.")
         except Exception as e:
             logger.warning("[DB] Failed to connect to Turso cloud: %s. Falling back to local SQLite.", e)
 
-    path = db_path or str(DB_PATH)
+    path = db_path or os.environ.get("SEARCHY_DB") or str(DB_PATH)
     conn = sqlite3.connect(path, timeout=15, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
@@ -54,6 +45,17 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
         conn.execute("PRAGMA foreign_keys=ON")
     except Exception:
         pass
+    return conn
+
+
+@contextmanager
+def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
+    """
+    Thread-safe connection context manager.
+    If TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are set, connects to Turso Cloud (LibSQL)
+    so data survives container restarts on Render. Otherwise falls back to local searchy.db.
+    """
+    conn = _connect(db_path)
     try:
         yield conn
         conn.commit()
@@ -62,6 +64,7 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
         raise
     finally:
         conn.close()
+
 
 
 def init_db(db_path: Optional[str] = None) -> None:
@@ -85,6 +88,8 @@ def init_db(db_path: Optional[str] = None) -> None:
                 is_saved        INTEGER DEFAULT 0,
                 is_applied      INTEGER DEFAULT 0,
                 scraped_at      TEXT    NOT NULL,
+                posted_at       TEXT,
+                last_seen_at    TEXT,
                 created_at      TEXT    DEFAULT (datetime('now')),
                 UNIQUE (job_id, source)
             );
@@ -135,7 +140,276 @@ def init_db(db_path: Optional[str] = None) -> None:
                 updated_at  TEXT    DEFAULT (datetime('now'))
             );
         """)
-    logger.info("Database initialized at %s", DB_PATH)
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN posted_at TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN last_seen_at TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN fingerprint TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_posted_at ON jobs(COALESCE(posted_at, scraped_at) DESC)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs(COALESCE(last_seen_at, scraped_at) DESC)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_fingerprint ON jobs(fingerprint)")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE seen_jobs ADD COLUMN reason TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE seen_jobs ADD COLUMN filter_version INTEGER DEFAULT 1")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN job_class TEXT")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_class ON jobs(job_class)")
+        except Exception:
+            pass
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN breakdown_json TEXT")
+        except Exception:
+            pass
+
+        # Multi-tenant user, profile, and job score schema (D9)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                token       TEXT    UNIQUE NOT NULL,
+                created_at  TEXT    DEFAULT (datetime('now'))
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS profiles (
+                user_id     INTEGER PRIMARY KEY,
+                data_json   TEXT    NOT NULL,
+                updated_at  TEXT    DEFAULT (datetime('now')),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS job_scores (
+                user_id          INTEGER NOT NULL,
+                job_id           TEXT    NOT NULL,
+                score            REAL    DEFAULT 0.0,
+                explanation_json TEXT,
+                updated_at       TEXT    DEFAULT (datetime('now')),
+                PRIMARY KEY (user_id, job_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+        """)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_token ON users(token)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_job_scores_user ON job_scores(user_id, score DESC)")
+        except Exception:
+            pass
+
+        # Feedback signal table (M6)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS feedback (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id      TEXT NOT NULL,
+                action      TEXT NOT NULL CHECK(action IN ('save','hide','apply')),
+                created_at  TEXT DEFAULT (datetime('now'))
+            );
+        """)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_job ON feedback(job_id)")
+        except Exception:
+            pass
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_action ON feedback(action)")
+        except Exception:
+            pass
+    logger.info("Database initialized at %s", db_path or os.environ.get("SEARCHY_DB") or str(DB_PATH))
+
+
+def safe_int(value: Any, default: int = 15, lo: Optional[int] = 1, hi: Optional[int] = 100) -> int:
+    """
+    Safely converts value to int bounded within [lo, hi].
+    Raises ValueError if value is provided but cannot be converted to int.
+    """
+    if value is None or value == "":
+        return default
+    try:
+        val = int(value)
+        if lo is not None and val < lo:
+            return lo
+        if hi is not None and val > hi:
+            return hi
+        return val
+    except (ValueError, TypeError):
+        raise ValueError(f"Invalid integer: {value}")
+
+
+def get_job_by_id(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) -> Optional[dict]:
+    """
+    Indexed lookup of a single job by its integer primary key (id) or string job_id.
+    Prevents full-table scans.
+    """
+    with get_conn(db_path) as conn:
+        row = None
+        if isinstance(job_id_or_pk, int) or (isinstance(job_id_or_pk, str) and job_id_or_pk.isdigit()):
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id_or_pk),)).fetchone()
+        if not row:
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ? LIMIT 1", (str(job_id_or_pk),)).fetchone()
+        if row:
+            res = dict(row)
+            if res.get("tags"):
+                try:
+                    res["tags"] = json.loads(res["tags"])
+                except Exception:
+                    pass
+            if res.get("breakdown_json"):
+                try:
+                    res["breakdown"] = json.loads(res["breakdown_json"])
+                except Exception:
+                    res["breakdown"] = {}
+            return res
+        return None
+
+
+def get_or_create_user(token: str, db_path: Optional[str] = None) -> dict:
+    """Gets or creates a user account by token."""
+    with get_conn(db_path) as conn:
+        conn.execute("INSERT OR IGNORE INTO users (token) VALUES (?)", (token,))
+        row = conn.execute("SELECT id, token, created_at FROM users WHERE token = ?", (token,)).fetchone()
+        return dict(row)
+
+
+def save_user_profile(user_id: int, profile_data: dict, db_path: Optional[str] = None) -> None:
+    """Saves or updates a user's resume/profile JSON."""
+    data_str = json.dumps(profile_data)
+    with get_conn(db_path) as conn:
+        conn.execute("""
+            INSERT INTO profiles (user_id, data_json, updated_at)
+            VALUES (?, ?, datetime('now'))
+            ON CONFLICT(user_id) DO UPDATE SET
+                data_json = excluded.data_json,
+                updated_at = excluded.updated_at
+        """, (user_id, data_str))
+
+
+def get_user_profile(user_id: int, db_path: Optional[str] = None) -> Optional[dict]:
+    """Retrieves a user's parsed profile JSON."""
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT data_json FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        if row and row[0]:
+            try:
+                return json.loads(row[0])
+            except Exception:
+                return None
+        return None
+
+
+def save_user_job_score(
+    user_id: int,
+    job_id: str,
+    score: float,
+    explanation: Optional[dict] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Saves or updates a user-specific match score and explanation for a job."""
+    exp_str = json.dumps(explanation) if explanation else None
+    with get_conn(db_path) as conn:
+        conn.execute("""
+            INSERT INTO job_scores (user_id, job_id, score, explanation_json, updated_at)
+            VALUES (?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(user_id, job_id) DO UPDATE SET
+                score = excluded.score,
+                explanation_json = excluded.explanation_json,
+                updated_at = excluded.updated_at
+        """, (user_id, str(job_id), score, exp_str))
+
+
+def get_user_job_score(user_id: int, job_id: str, db_path: Optional[str] = None) -> Optional[dict]:
+    """Retrieves a user-specific match score for a job."""
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT user_id, job_id, score, explanation_json FROM job_scores WHERE user_id = ? AND job_id = ?",
+            (user_id, str(job_id)),
+        ).fetchone()
+        if row:
+            res = dict(row)
+            if res.get("explanation_json"):
+                try:
+                    res["explanation"] = json.loads(res["explanation_json"])
+                except Exception:
+                    pass
+            return res
+        return None
+
+
+def save_user_job_scores_batch(
+    user_id: int,
+    rows: list[tuple[str, float, Optional[dict]]],
+    db_path: Optional[str] = None,
+) -> None:
+    """Batch upserts user-specific match scores and explanations in one transaction."""
+    if not rows:
+        return
+    payload = [
+        (user_id, str(job_id), score, json.dumps(exp) if exp else None)
+        for job_id, score, exp in rows
+    ]
+    with get_conn(db_path) as conn:
+        conn.executemany("""
+            INSERT INTO job_scores (user_id, job_id, score, explanation_json, updated_at)
+            VALUES (?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(user_id, job_id) DO UPDATE SET
+                score = excluded.score,
+                explanation_json = excluded.explanation_json,
+                updated_at = excluded.updated_at
+        """, payload)
+
+
+def get_user_job_scores_map(
+    user_id: int,
+    job_ids: list[str],
+    db_path: Optional[str] = None,
+) -> dict[str, dict]:
+    """Fetches a mapping of job_id -> {score, explanation} for a user."""
+    if not job_ids:
+        return {}
+    out: dict[str, dict] = {}
+    str_ids = [str(jid) for jid in job_ids]
+    with get_conn(db_path) as conn:
+        for i in range(0, len(str_ids), 500):
+            chunk = str_ids[i:i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT job_id, score, explanation_json FROM job_scores WHERE user_id = ? AND job_id IN ({placeholders})",
+                [user_id] + chunk,
+            ).fetchall()
+            for r in rows:
+                entry = {"score": r[1], "explanation": None}
+                if r[2]:
+                    try:
+                        entry["explanation"] = json.loads(r[2])
+                    except Exception:
+                        pass
+                out[str(r[0])] = entry
+    return out
+
+
+FILTER_VERSION = 1
 
 
 def is_seen(job_id: str, source: str, db_path: Optional[str] = None) -> bool:
@@ -146,40 +420,240 @@ def is_seen(job_id: str, source: str, db_path: Optional[str] = None) -> bool:
         return row is not None
 
 
-def mark_seen(job_id: str, source: str, db_path: Optional[str] = None) -> None:
+def mark_seen(
+    job_id: str,
+    source: str,
+    reason: Optional[str] = None,
+    filter_version: int = FILTER_VERSION,
+    db_path: Optional[str] = None,
+) -> None:
     with get_conn(db_path) as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO seen_jobs (job_id, source) VALUES (?,?)",
-            (job_id, source),
-        )
+        conn.execute("""
+            INSERT INTO seen_jobs (job_id, source, reason, filter_version)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(job_id, source) DO UPDATE SET
+                reason = excluded.reason,
+                filter_version = excluded.filter_version,
+                seen_at = datetime('now')
+        """, (str(job_id), str(source), reason, int(filter_version)))
+
+
+def mark_seen_many(
+    pairs: list,
+    db_path: Optional[str] = None,
+    filter_version: int = FILTER_VERSION,
+) -> None:
+    """Batch-marks multiple items in seen_jobs with reason and filter_version in a single connection."""
+    if not pairs:
+        return
+    rows = []
+    for p in pairs:
+        if not p:
+            continue
+        if isinstance(p, dict):
+            jid = str(p.get("job_id") or p.get("id", ""))
+            src = str(p.get("source", ""))
+            reason = p.get("reject_reason") or p.get("reason")
+            f_ver = p.get("filter_version", filter_version)
+        elif len(p) >= 4:
+            jid, src, reason, f_ver = p[0], p[1], p[2], p[3]
+        elif len(p) == 3:
+            jid, src, reason = p[0], p[1], p[2]
+            f_ver = filter_version
+        else:
+            jid, src = p[0], p[1]
+            reason, f_ver = None, filter_version
+        if jid and src:
+            rows.append((str(jid), str(src), reason, int(f_ver)))
+
+    if not rows:
+        return
+
+    with get_conn(db_path) as conn:
+        conn.executemany("""
+            INSERT INTO seen_jobs (job_id, source, reason, filter_version)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(job_id, source) DO UPDATE SET
+                reason = excluded.reason,
+                filter_version = excluded.filter_version,
+                seen_at = datetime('now')
+        """, rows)
+
+
+def filter_unseen(
+    jobs: list[dict],
+    filter_version: int = FILTER_VERSION,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """
+    Filters a list of job dicts in batches, returning only those not yet in seen_jobs.
+    Treats rows with an older filter_version (< filter_version) as unseen so they can be re-evaluated.
+    Executes in a single database connection using chunked queries to avoid N+1 roundtrips.
+    """
+    if not jobs:
+        return []
+
+    pairs = [
+        (str(j.get("job_id") or j.get("id", "")), str(j.get("source", "")))
+        for j in jobs
+        if (j.get("job_id") or j.get("id")) and j.get("source")
+    ]
+    if not pairs:
+        return jobs
+
+    seen_set = set()
+    with get_conn(db_path) as conn:
+        chunk_size = 200
+        for i in range(0, len(pairs), chunk_size):
+            chunk = pairs[i:i + chunk_size]
+            clause = " OR ".join(["(job_id=? AND source=?)"] * len(chunk))
+            params = [filter_version] + [item for pair in chunk for item in pair]
+            rows = conn.execute(
+                f"SELECT job_id, source FROM seen_jobs WHERE filter_version >= ? AND ({clause})",
+                params
+            ).fetchall()
+            for r in rows:
+                seen_set.add((str(r[0]), str(r[1])))
+
+    return [
+        j for j in jobs
+        if (str(j.get("job_id") or j.get("id", "")), str(j.get("source", ""))) not in seen_set
+    ]
 
 
 def insert_job(job: dict, db_path: Optional[str] = None) -> bool:
     """
-    Insert a job dict. Returns True if inserted (new), False if duplicate.
+    Insert a job dict. Returns True if inserted (new), False if duplicate/merged.
+    Updates last_seen_at and keeps richest description on conflict or matching fingerprint.
     Expected keys: job_id, source, title, company, location, duration,
-                   stipend, url, tags(list), description, match_score, scraped_at
+                   stipend, url, tags(list), description, match_score, scraped_at, posted_at, last_seen_at
     """
-    tags_json = json.dumps(job.get("tags", []))
+    from utils.dedup import fingerprint
+    fp = job.get("fingerprint") or fingerprint(job)
+    tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
     scraped_at = job.get("scraped_at", datetime.now().isoformat())
+    posted_at = job.get("posted_at")
+    last_seen_at = job.get("last_seen_at") or scraped_at
+    desc = job.get("description") or ""
+    score = float(job.get("match_score") or job.get("score") or 0.0)
+    bd = job.get("breakdown")
+    bd_json = json.dumps(bd) if isinstance(bd, dict) else (job.get("breakdown_json") or None)
+
     try:
         with get_conn(db_path) as conn:
+            existing = conn.execute(
+                "SELECT id, description, match_score FROM jobs WHERE fingerprint = ? LIMIT 1",
+                (fp,)
+            ).fetchone()
+
+            if existing:
+                exist_id, exist_desc, exist_score = existing
+                exist_desc = exist_desc or ""
+                new_desc = desc if len(desc) > len(exist_desc) else exist_desc
+                new_score = max(score, float(exist_score or 0.0))
+                conn.execute("""
+                    UPDATE jobs
+                    SET description = ?, last_seen_at = ?, match_score = ?,
+                        breakdown_json = COALESCE(?, breakdown_json)
+                    WHERE id = ?
+                """, (new_desc, last_seen_at, new_score, bd_json, exist_id))
+                return False
+
             conn.execute("""
-                INSERT OR IGNORE INTO jobs
+                INSERT INTO jobs
                     (job_id, source, title, company, location, duration,
-                     stipend, url, tags, description, match_score, scraped_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                     stipend, url, tags, description, match_score, breakdown_json, scraped_at, posted_at, last_seen_at, fingerprint)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(job_id, source) DO UPDATE SET
+                    last_seen_at = excluded.last_seen_at,
+                    description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                    match_score = excluded.match_score,
+                    breakdown_json = COALESCE(excluded.breakdown_json, jobs.breakdown_json),
+                    fingerprint = excluded.fingerprint
             """, (
                 job["job_id"], job["source"], job["title"],
                 job.get("company"), job.get("location"), job.get("duration"),
                 job.get("stipend"), job["url"], tags_json,
-                job.get("description"), job.get("match_score", 0.0), scraped_at,
+                desc, score, bd_json, scraped_at,
+                posted_at, last_seen_at, fp
             ))
             return conn.execute(
                 "SELECT changes()"
             ).fetchone()[0] > 0
     except sqlite3.IntegrityError:
         return False
+
+
+def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
+    """
+    Batch inserts multiple job dicts in a single connection.
+    Deduplicates cross-platform listings using fingerprints, keeping the richer description
+    and updating last_seen_at.
+    Returns the count of successfully inserted rows.
+    """
+    if not jobs:
+        return 0
+
+    from utils.dedup import fingerprint
+
+    now_iso = datetime.now().isoformat()
+    inserted_count = 0
+
+    with get_conn(db_path) as conn:
+        for job in jobs:
+            jid = str(job.get("job_id") or job.get("id", ""))
+            src = str(job.get("source", ""))
+            title = str(job.get("title", ""))
+            if not jid or not src or not title:
+                continue
+
+            fp = job.get("fingerprint") or fingerprint(job)
+            tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
+            scraped_at = job.get("scraped_at") or now_iso
+            posted_at = job.get("posted_at")
+            last_seen_at = job.get("last_seen_at") or now_iso
+            desc = job.get("description") or ""
+            score = float(job.get("match_score") or job.get("score") or 0.0)
+            bd = job.get("breakdown")
+            bd_json = json.dumps(bd) if isinstance(bd, dict) else (job.get("breakdown_json") or None)
+
+            existing = conn.execute(
+                "SELECT id, description, match_score FROM jobs WHERE fingerprint = ? LIMIT 1",
+                (fp,)
+            ).fetchone()
+
+            if existing:
+                exist_id, exist_desc, exist_score = existing
+                exist_desc = exist_desc or ""
+                new_desc = desc if len(desc) > len(exist_desc) else exist_desc
+                new_score = max(score, float(exist_score or 0.0))
+                conn.execute("""
+                    UPDATE jobs
+                    SET description = ?, last_seen_at = ?, match_score = ?,
+                        breakdown_json = COALESCE(?, breakdown_json)
+                    WHERE id = ?
+                """, (new_desc, last_seen_at, new_score, bd_json, exist_id))
+            else:
+                conn.execute("""
+                    INSERT INTO jobs
+                        (job_id, source, title, company, location, duration,
+                         stipend, url, tags, description, match_score, breakdown_json, scraped_at, posted_at, last_seen_at, fingerprint)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(job_id, source) DO UPDATE SET
+                        last_seen_at = excluded.last_seen_at,
+                        description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                        match_score = excluded.match_score,
+                        breakdown_json = COALESCE(excluded.breakdown_json, jobs.breakdown_json),
+                        fingerprint = excluded.fingerprint
+                """, (
+                    jid, src, title,
+                    job.get("company"), job.get("location"), job.get("duration"),
+                    job.get("stipend"), str(job.get("url", "#")), tags_json,
+                    desc, score, bd_json, scraped_at, posted_at, last_seen_at, fp
+                ))
+                inserted_count += 1
+
+    return inserted_count
 
 
 def get_unnotified_jobs(
@@ -191,7 +665,7 @@ def get_unnotified_jobs(
         rows = conn.execute("""
             SELECT * FROM jobs
             WHERE is_notified = 0 AND match_score >= ?
-            ORDER BY match_score DESC, scraped_at DESC
+            ORDER BY match_score DESC, COALESCE(posted_at, scraped_at) DESC
             LIMIT ?
         """, (min_score, limit)).fetchall()
         return [dict(r) for r in rows]
@@ -208,7 +682,7 @@ def get_top_jobs(
     if source:
         query += " AND source = ?"
         params.append(source)
-    query += " ORDER BY match_score DESC, scraped_at DESC LIMIT ?"
+    query += " ORDER BY match_score DESC, COALESCE(posted_at, scraped_at) DESC LIMIT ?"
     params.append(limit)
     with get_conn(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
@@ -221,32 +695,70 @@ def get_jobs_filtered(
     source: Optional[str] = None,
     limit: int = 200,
     offset: int = 0,
+    include_hidden: bool = False,
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """
     High-performance indexed query filtering by date cutoff and match score at SQL level.
     Portals (PMIS, official government) are always preserved.
+    Excludes jobs unseen for >14 days unless is_saved = 1 or source is portal/pmis/static.
+    Excludes hidden jobs unless include_hidden is True.
     """
     from datetime import datetime, timedelta
 
-    query = "SELECT * FROM jobs WHERE match_score >= ?"
-    params: list[Any] = [min_score]
+    cutoff_14d = (datetime.now() - timedelta(days=14)).isoformat()
+    query = """
+        SELECT * FROM jobs
+        WHERE match_score >= ?
+          AND (is_saved = 1
+               OR COALESCE(last_seen_at, scraped_at) >= ?
+               OR source LIKE '%pmis%'
+               OR source LIKE '%portal%'
+               OR source LIKE '%static%')
+    """
+    params: list[Any] = [min_score, cutoff_14d]
+
+    if not include_hidden:
+        query += """
+          AND CAST(id AS TEXT) NOT IN (SELECT job_id FROM feedback WHERE action = 'hide')
+          AND (job_id IS NULL OR job_id NOT IN (SELECT job_id FROM feedback WHERE action = 'hide'))
+        """
+
 
     if days is not None and days > 0:
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
-        query += " AND (scraped_at >= ? OR source LIKE '%pmis%' OR source LIKE '%portal%' OR source LIKE '%static%')"
+        query += " AND (COALESCE(posted_at, scraped_at) >= ? OR source LIKE '%pmis%' OR source LIKE '%portal%' OR source LIKE '%static%')"
         params.append(cutoff)
 
     if source:
         query += " AND source LIKE ?"
         params.append(f"%{source}%")
 
-    query += " ORDER BY match_score DESC, scraped_at DESC LIMIT ? OFFSET ?"
+    query += " ORDER BY match_score DESC, COALESCE(posted_at, scraped_at) DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
     with get_conn(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
+
+
+def purge_old_jobs(retention_days: int = 60, db_path: Optional[str] = None) -> int:
+    """
+    Deletes unsaved jobs older than retention_days that haven't been seen recently.
+    Returns the number of deleted rows.
+    """
+    from datetime import datetime, timedelta
+    cutoff = (datetime.now() - timedelta(days=retention_days)).isoformat()
+    with get_conn(db_path) as conn:
+        cursor = conn.execute("""
+            DELETE FROM jobs
+            WHERE is_saved = 0
+              AND COALESCE(last_seen_at, scraped_at) < ?
+              AND source NOT LIKE '%pmis%'
+              AND source NOT LIKE '%portal%'
+              AND source NOT LIKE '%static%'
+        """, (cutoff,))
+        return cursor.rowcount if cursor.rowcount is not None else 0
 
 
 def get_all_jobs(
@@ -273,11 +785,16 @@ def get_saved_jobs(db_path: Optional[str] = None) -> list[dict]:
 def mark_notified(job_ids: list, db_path: Optional[str] = None) -> None:
     if not job_ids:
         return
+    int_ids = [jid for jid in job_ids if isinstance(jid, int)]
+    str_ids = [str(jid) for jid in job_ids if isinstance(jid, str)]
     with get_conn(db_path) as conn:
-        conn.executemany(
-            "UPDATE jobs SET is_notified=1 WHERE id=? OR job_id=?",
-            [(jid, str(jid)) for jid in job_ids],
-        )
+        if int_ids:
+            placeholders = ",".join("?" * len(int_ids))
+            conn.execute(f"UPDATE jobs SET is_notified=1 WHERE id IN ({placeholders})", int_ids)
+        if str_ids:
+            placeholders = ",".join("?" * len(str_ids))
+            conn.execute(f"UPDATE jobs SET is_notified=1 WHERE job_id IN ({placeholders})", str_ids)
+
 
 
 def toggle_saved(job_id: int, saved: bool, db_path: Optional[str] = None) -> None:
@@ -381,6 +898,61 @@ def update_match_scores(scores: dict[int, float], db_path: Optional[str] = None)
             "UPDATE jobs SET match_score=? WHERE id=?",
             [(score, jid) for jid, score in scores.items()],
         )
+
+
+def record_feedback(job_id: str, action: str, db_path: Optional[str] = None) -> bool:
+    """
+    Record user feedback action ('save', 'hide', 'apply') for a job.
+    """
+    action = action.lower().strip()
+    if action not in ('save', 'hide', 'apply'):
+        raise ValueError(f"Invalid feedback action: {action}. Must be one of ('save', 'hide', 'apply')")
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "INSERT INTO feedback (job_id, action, created_at) VALUES (?, ?, datetime('now'))",
+            (str(job_id), action)
+        )
+        return True
+
+
+def unhide_job(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) -> bool:
+    """
+    Remove hide feedback entries for a given job ID or primary key.
+    """
+    jid = str(job_id_or_pk)
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "DELETE FROM feedback WHERE (job_id = ? OR job_id = CAST(? AS TEXT)) AND action = 'hide'",
+            (jid, jid)
+        )
+        return True
+
+
+
+def get_feedback_rows(db_path: Optional[str] = None) -> list[dict]:
+    """
+    Retrieve all feedback rows enriched with job company, tags, and title for ranking adjustments.
+    """
+    with get_conn(db_path) as conn:
+        rows = conn.execute("""
+            SELECT f.id, f.job_id, f.action, f.created_at, j.company, j.tags, j.title
+            FROM feedback f
+            LEFT JOIN jobs j ON f.job_id = j.job_id OR f.job_id = CAST(j.id AS TEXT)
+            ORDER BY f.id DESC
+        """).fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            tags = d.get("tags")
+            if tags and isinstance(tags, str):
+                try:
+                    d["tags"] = json.loads(tags)
+                except Exception:
+                    d["tags"] = []
+            elif not tags:
+                d["tags"] = []
+            result.append(d)
+        return result
 
 
 if __name__ == "__main__":

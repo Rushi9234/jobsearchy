@@ -81,9 +81,18 @@ def _format_digest_message(jobs: list) -> str:
 async def _send_async(token: str, chat_id: str, text: str) -> bool:
     try:
         bot = Bot(token=token)
-        await bot.send_message(chat_id=chat_id, text=text)
+        await asyncio.wait_for(
+            bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                connect_timeout=10,
+                read_timeout=10,
+                write_timeout=10,
+            ),
+            timeout=15,
+        )
         return True
-    except TelegramError as e:
+    except (TelegramError, OSError, asyncio.TimeoutError) as e:
         logger.error("[Telegram] Send error: %s", e)
         return False
 

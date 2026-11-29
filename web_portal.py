@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import time
+import hmac
 import sqlite3
 import re
 from datetime import datetime, timezone, timedelta
@@ -33,8 +34,11 @@ from utils.career_gps import evaluate_career_gps
 from utils.joby_copilot import generate_joby_reply
 from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
-    toggle_saved, get_stats, insert_job, is_seen, mark_seen,
-    get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry
+    toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
+    get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
+    get_job_by_id, safe_int, record_feedback, unhide_job,
+    get_or_create_user, save_user_profile, get_user_profile,
+    save_user_job_score, get_user_job_score, save_user_job_scores_batch, get_user_job_scores_map
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
 from scrapers.company_scraper import scrape_linkedin
@@ -74,6 +78,13 @@ scrape_open_jobs   = _safe_import('scrape_open_jobs',   'scrapers.open_jobs_scra
 from notifiers.email_notifier import send_daily_digest
 
 app = Flask(__name__, static_folder="static", template_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # S6: 5MB maximum file upload
+
+
+@app.errorhandler(413)
+def request_entity_too_large(error):
+    return jsonify({"ok": False, "error": "file too large (max 5MB)"}), 413
+
 
 UPLOAD_FOLDER = "uploads"
 ALLOWED_EXTENSIONS = {"pdf", "docx", "doc"}
@@ -82,9 +93,103 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 init_db()
 
 pipeline_status = {"running": False, "message": "Idle", "progress": 0}
+_pipeline_lock = threading.Lock()
 
-# Tracks background rescoring so the frontend can poll if it wants
+# Tracks background rescoring per user so the frontend can poll if it wants
 rescore_status = {"running": False, "done": 0, "total": 0, "message": "Idle"}
+_user_rescore_status = {}
+_rescore_lock = threading.Lock()
+
+
+def _get_current_user() -> dict:
+    """Resolve current user from X-User-Token header or user_token cookie, else 'default'."""
+    token = ""
+    try:
+        token = (request.headers.get("X-User-Token") or request.cookies.get("user_token") or "").strip()
+    except RuntimeError:
+        token = ""
+    if not token:
+        token = "default"
+    return get_or_create_user(token)
+
+
+def _get_user_rescore_status(user_id: int) -> dict:
+    with _rescore_lock:
+        return dict(_user_rescore_status.get(user_id, {"running": False, "done": 0, "total": 0, "message": "Idle"}))
+
+
+def _set_user_rescore_status(user_id: int, status: dict) -> None:
+    global rescore_status
+    with _rescore_lock:
+        _user_rescore_status[user_id] = status
+        rescore_status = status
+
+# Rate limiting for sensitive operations
+_digest_call_timestamps = []
+_digest_lock = threading.Lock()
+
+_llm_rate_limit_lock = threading.Lock()
+_llm_requests_by_ip = {}  # ip -> list of float timestamps
+
+
+def check_llm_rate_limit():
+    """
+    S7 Helper: Enforce 10 requests/minute per IP across all LLM endpoints.
+    Returns 429 response if exceeded, else None.
+    """
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr) or "unknown"
+    if "," in ip:
+        ip = ip.split(",")[0].strip()
+    now = time.time()
+    with _llm_rate_limit_lock:
+        timestamps = _llm_requests_by_ip.setdefault(ip, [])
+        _llm_requests_by_ip[ip] = [t for t in timestamps if now - t < 60]
+        if len(_llm_requests_by_ip[ip]) >= 10:
+            return jsonify({"ok": False, "error": "rate limit exceeded: max 10 requests per minute"}), 429
+        _llm_requests_by_ip[ip].append(now)
+    return None
+
+
+def require_admin():
+    """
+    S2/S3 Helper: Authenticates admin via X-Admin-Token header.
+    Returns 401 response on failure, or None on success.
+    """
+    admin_token = os.environ.get("ADMIN_TOKEN", "")
+    req_token = request.headers.get("X-Admin-Token", "")
+    if not admin_token or not req_token or not hmac.compare_digest(req_token, admin_token):
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    return None
+
+
+@app.before_request
+def guard_protected_routes():
+    """
+    S2 Security Guard: Gate profile, resume upload, and Joby chat endpoints
+    behind X-Admin-Token to prevent public data exposure or unauthorized overwrites.
+    """
+    path = request.path
+    if path == "/api/profile" or path.startswith("/api/profile/") or path == "/api/upload-resume" or path == "/api/joby-chat":
+        err = require_admin()
+        if err:
+            return err
+    if os.environ.get("ADMIN_TOKEN") and request.method in ("POST", "PATCH", "DELETE"):
+        if path.startswith("/api/tracker") or (
+            path.startswith("/api/jobs/") and path.endswith(("/save", "/hide", "/unhide"))
+        ):
+            err = require_admin()
+            if err:
+                return err
+
+
+@app.after_request
+def add_security_headers(response):
+    """Attach standard HTTP security headers to every response."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
+
 
 
 def allowed_file(filename):
@@ -102,18 +207,13 @@ def flatten_skills(skills):
     return []
 
 
-def _rescore_all_jobs(profile: dict):
+def _rescore_all_jobs(profile: dict, user_id: int = None):
     """
-    Rescore every job in DB against a new profile.
-
-    NOTE: This is now called in a BACKGROUND THREAD (not inline) so it can't
-    kill the gunicorn worker on slow/low-memory free tiers like Render.
-
-    We also process jobs in batches of 500 to keep memory use bounded even
-    when the DB grows to tens of thousands of rows.
+    Rescore every job in DB against a user's profile.
+    Stores per-user scores in job_scores, and updates shared jobs.match_score for the default user.
     """
-    global rescore_status
-    BATCH_SIZE = 500
+    uid = user_id if user_id is not None else get_or_create_user("default")["id"]
+    is_default = (user_id is None) or (get_or_create_user("default")["id"] == uid)
 
     try:
         with get_conn() as conn:
@@ -121,23 +221,24 @@ def _rescore_all_jobs(profile: dict):
             cur.execute("SELECT COUNT(*) FROM jobs")
             total = cur.fetchone()[0] or 0
 
-            rescore_status = {"running": True, "done": 0, "total": total, "message": "Starting rescore..."}
+            _set_user_rescore_status(uid, {"running": True, "done": 0, "total": total, "message": "Starting rescore..."})
 
             if total == 0:
-                rescore_status = {"running": False, "done": 0, "total": 0, "message": "No jobs to rescore"}
+                _set_user_rescore_status(uid, {"running": False, "done": 0, "total": 0, "message": "No jobs to rescore"})
                 return 0
 
-            offset = 0
+            last_id = 0
             rescored_count = 0
-            while offset < total:
+            while True:
                 cur.execute(
-                    "SELECT id, title, company, description, tags FROM jobs LIMIT ? OFFSET ?",
-                    (BATCH_SIZE, offset),
+                    "SELECT id, title, company, description, tags FROM jobs WHERE id > ? ORDER BY id ASC LIMIT 200",
+                    (last_id,),
                 )
                 rows = cur.fetchall()
                 if not rows:
                     break
 
+                last_id = rows[-1][0]
                 job_list = []
                 for jid, title, company, desc, tags in rows:
                     try:
@@ -153,48 +254,68 @@ def _rescore_all_jobs(profile: dict):
                     })
 
                 scored = batch_score(profile, job_list)
-                for job in scored:
-                    cur.execute(
-                        "UPDATE jobs SET match_score=? WHERE id=?",
-                        (job.get("match_score", 0), job["id"]),
-                    )
-                conn.commit()
+                user_score_rows = [
+                    (str(job["id"]), float(job.get("match_score", 0)), job.get("breakdown"))
+                    for job in scored
+                ]
+                save_user_job_scores_batch(uid, user_score_rows)
+
+                if is_default:
+                    update_rows = [(job.get("match_score", 0), job["id"]) for job in scored]
+                    cur.executemany("UPDATE jobs SET match_score=? WHERE id=?", update_rows)
+                    conn.commit()
 
                 rescored_count += len(scored)
-                offset += BATCH_SIZE
-                rescore_status = {
+                _set_user_rescore_status(uid, {
                     "running": True,
                     "done": rescored_count,
                     "total": total,
                     "message": f"Rescored {rescored_count}/{total}...",
-                }
+                })
 
-        print(f"[Upload] Rescored {rescored_count} jobs for {profile.get('name')}")
-        rescore_status = {
+        print(f"[Upload] Rescored {rescored_count} jobs for {profile.get('name')} (user_id={uid})")
+        _set_user_rescore_status(uid, {
             "running": False,
             "done": rescored_count,
             "total": total,
             "message": f"Done — rescored {rescored_count} jobs.",
-        }
+        })
         return rescored_count
 
     except Exception as e:
-        print(f"[Upload] Rescore error: {e}")
-        rescore_status = {"running": False, "done": 0, "total": 0, "message": f"Error: {e}"}
+        logger.exception("[Upload] Rescore error: %s", e)
+        _set_user_rescore_status(uid, {"running": False, "done": 0, "total": 0, "message": "Error: rescore failed"})
         return 0
 
 
 # ── Serve frontend ────────────────────────────────────────────────────────────
+@app.route("/healthz", methods=["GET"])
+def healthz():
+    try:
+        with get_conn() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return jsonify({"ok": True}), 200
+    except Exception as e:
+        logger.error(f"[Healthz] DB check failed: {e}")
+        return jsonify({"ok": False, "error": "unhealthy"}), 500
+
+
 @app.route("/")
 def index():
     return send_from_directory("static", "index.html")
 
 
+STATIC_ALLOWLIST = {"index.html", "favicon.ico", "robots.txt", "manifest.json"}
+
+
 @app.route("/<path:filename>")
 def serve_static(filename):
-    if not filename.startswith("api/") and os.path.exists(os.path.join("static", filename)):
+    if filename.startswith("api/"):
+        return jsonify({"error": "not found"}), 404
+    base = os.path.basename(filename)
+    if base in STATIC_ALLOWLIST and os.path.exists(os.path.join("static", filename)):
         return send_from_directory("static", filename)
-    return send_from_directory("static", "index.html")
+    return jsonify({"error": "not found"}), 404
 
 
 @app.route("/api/download-handbook", methods=["GET"])
@@ -215,12 +336,27 @@ def upload_resume():
     and don't get killed by gunicorn's 30s timeout or Render's 512MB RAM cap.
     """
     if "resume" not in request.files:
-        return jsonify({"error": "No file provided"}), 400
+        return jsonify({"ok": False, "error": "No file provided"}), 400
     file = request.files["resume"]
-    if file.filename == "" or not allowed_file(file.filename):
-        return jsonify({"error": "PDF files only"}), 400
+    if file.filename == "":
+        return jsonify({"ok": False, "error": "No file provided"}), 400
 
-    filename = secure_filename(file.filename)
+    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+    if ext == "doc":
+        return jsonify({"ok": False, "error": "Legacy .doc format is not supported. Please convert your resume to PDF or DOCX."}), 400
+    if ext not in ("pdf", "docx"):
+        return jsonify({"ok": False, "error": "Supported formats are PDF and DOCX only"}), 400
+
+    # S6 & B9: Inspect magic bytes — reject invalid file formats
+    header = file.read(4)
+    file.seek(0)
+    if ext == "pdf" and header != b"%PDF":
+        return jsonify({"ok": False, "error": "not a valid PDF"}), 400
+    elif ext == "docx" and header != b"PK\x03\x04":
+        return jsonify({"ok": False, "error": "not a valid DOCX"}), 400
+
+    import uuid as _uuid
+    filename = f"{_uuid.uuid4().hex}.{ext}"
     filepath = os.path.join(UPLOAD_FOLDER, filename)
     file.save(filepath)
 
@@ -234,15 +370,14 @@ def upload_resume():
             profile["skills"] = flat
             profile.setdefault("summary", {})["all_skills"] = flat
 
-        with open("profile.json", "w") as f:
-            json.dump(profile, f, indent=2)
+        user = _get_current_user()
+        _save_active_profile(profile, user_id=user["id"])
 
         # ── Kick off rescoring in the BACKGROUND (don't block the response) ──
-        # This was the cause of the Render OOM + WORKER TIMEOUT crashes.
-        if not rescore_status.get("running"):
+        if not _get_user_rescore_status(user["id"]).get("running"):
             threading.Thread(
                 target=_rescore_all_jobs,
-                args=(profile,),
+                args=(profile, user["id"]),
                 daemon=True,
             ).start()
 
@@ -252,26 +387,48 @@ def upload_resume():
             "rescoring_started": True,
             "message":          "Resume parsed. Rescoring old jobs in background.",
         })
-    except Exception as e:
+    except ValueError as ve:
+        logger.warning(f"[upload-resume] Validation rejected: {ve}")
+        return jsonify({"error": str(ve), "code": "INVALID_RESUME"}), 400
+    except Exception:
         logger.exception("[upload-resume] failed")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Failed to parse resume"}), 500
+    finally:
+        try:
+            if os.path.exists(filepath):
+                os.remove(filepath)
+        except Exception:
+            pass
 
 
 @app.route("/api/rescore-status", methods=["GET"])
 def get_rescore_status():
     """Frontend can poll this if it wants to show a 'rescoring X/Y' indicator."""
-    return jsonify(rescore_status)
+    user = _get_current_user()
+    return jsonify(_get_user_rescore_status(user["id"]))
 
 
-def _get_active_profile() -> dict:
-    if os.path.exists("profile.json"):
+def _get_active_profile(user_id: int = None) -> dict:
+    user = {"id": user_id, "token": None} if user_id is not None else _get_current_user()
+    profile = get_user_profile(user["id"])
+    if profile:
+        return profile
+    # One-time migration fallback for legacy default single-user profile.json
+    if (user.get("token") in (None, "default")) and os.path.exists("profile.json"):
         try:
             with open("profile.json", "r", encoding="utf-8") as f:
-                return json.load(f)
+                legacy = json.load(f)
+            if isinstance(legacy, dict) and legacy:
+                save_user_profile(user["id"], legacy)
+                return legacy
         except Exception as e:
-            logger.warning(f"Failed to read profile.json: {e}")
-            return {}
+            logger.warning(f"Failed to read legacy profile.json: {e}")
     return {}
+
+
+def _save_active_profile(profile: dict, user_id: int = None) -> None:
+    uid = user_id if user_id is not None else _get_current_user()["id"]
+    save_user_profile(uid, profile)
 
 
 # ── Get profile ───────────────────────────────────────────────────────────────
@@ -309,9 +466,17 @@ def joby_chat():
     Accepts: { message: str, history?: list }
     Returns: { reply: str, model: str, status: 'success' }
     """
+    # S7: Rate limiting
+    err = check_llm_rate_limit()
+    if err:
+        return err
+
     body = request.get_json(silent=True) or {}
     message = body.get("message", "").strip()
     history = body.get("history", [])
+
+    if len(message) > 500:
+        return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
 
     if not message:
         return jsonify({"error": "Empty message", "status": "error"}), 400
@@ -401,6 +566,17 @@ def _build_personalized_keywords(profile: dict, max_keywords: int = 6) -> list:
     return out[:max_keywords]
 
 
+def _pipeline_watchdog(this_run_id: str, timeout_sec: float = 600.0):
+    """Watchdog thread that safely times out a specific pipeline run without killing subsequent runs."""
+    time.sleep(timeout_sec)
+    global pipeline_status
+    if pipeline_status.get("run_id") == this_run_id and pipeline_status.get("running"):
+        pipeline_status["running"]  = False
+        pipeline_status["message"]  = "Pipeline timed out after 10 min — partial results saved."
+        pipeline_status["progress"] = 100
+        print(f"[Pipeline] Watchdog triggered for run {this_run_id} — forced completion after {timeout_sec}s")
+
+
 def run_pipeline_thread(days=7):
     """
     The actual background pipeline. Scrapes all sources in parallel,
@@ -410,24 +586,17 @@ def run_pipeline_thread(days=7):
     global pipeline_status
     from concurrent.futures import ThreadPoolExecutor, as_completed
     import time as _time
+    import uuid
 
-    def _watchdog():
-        _time.sleep(600)  # 10 min — Render free tier is slow, govt scraper is slow
-        if pipeline_status.get("running"):
-            pipeline_status["running"]  = False
-            pipeline_status["message"]  = "Pipeline timed out after 10 min — partial results saved."
-            pipeline_status["progress"] = 100
-            print("[Pipeline] Watchdog triggered — forced completion after 10 min")
-    threading.Thread(target=_watchdog, daemon=True).start()
+    run_id = str(uuid.uuid4())
+    threading.Thread(target=_pipeline_watchdog, args=(run_id, 600.0), daemon=True).start()
 
-    pipeline_status = {"running": True, "message": "Loading profile...", "progress": 5}
+    pipeline_status = {"run_id": run_id, "running": True, "message": "Loading profile...", "progress": 5}
     try:
-        if not os.path.exists("profile.json"):
-            pipeline_status = {"running": False, "message": "Upload resume first!", "progress": 0}
+        profile = _get_active_profile()
+        if not profile:
+            pipeline_status = {"run_id": run_id, "running": False, "message": "Upload resume first!", "progress": 0}
             return
-
-        with open("profile.json") as f:
-            profile = json.load(f)
 
         # PERSONALIZED keywords from user's actual skills + domain
         keywords = _build_personalized_keywords(profile, max_keywords=6)
@@ -453,25 +622,36 @@ def run_pipeline_thread(days=7):
         scraper_results = {}
         progress_step = 40 / len(scraper_configs)
 
-        with ThreadPoolExecutor(max_workers=8) as executor:
+        executor = ThreadPoolExecutor(max_workers=8)
+        try:
             future_to_name = {
                 executor.submit(_run_scraper, name, fn, kw, jtype, days): name
                 for name, fn, kw, jtype in scraper_configs
             }
             completed = 0
-            for future in as_completed(future_to_name):
-                name = future_to_name[future]
-                try:
-                    jobs = future.result(timeout=60)
-                    scraper_results[name] = len(jobs)
-                    all_jobs.extend(jobs)
-                    print(f"[Pipeline] {name}: {len(jobs)} jobs")
-                except Exception as e:
-                    scraper_results[name] = 0
-                    print(f"[Pipeline] {name} failed: {e}")
-                completed += 1
-                pipeline_status["message"]  = f"Scraped {name} ({completed}/{len(scraper_configs)})..."
-                pipeline_status["progress"] = int(15 + completed * progress_step)
+            try:
+                for future in as_completed(future_to_name, timeout=90):
+                    name = future_to_name[future]
+                    try:
+                        jobs = future.result()
+                        scraper_results[name] = len(jobs)
+                        all_jobs.extend(jobs)
+                        print(f"[Pipeline] {name}: {len(jobs)} jobs")
+                    except Exception as e:
+                        scraper_results[name] = 0
+                        print(f"[Pipeline] {name} failed: {e}")
+                    completed += 1
+                    pipeline_status["message"]  = f"Scraped {name} ({completed}/{len(scraper_configs)})..."
+                    pipeline_status["progress"] = int(15 + completed * progress_step)
+            except TimeoutError:
+                for future, name in future_to_name.items():
+                    if not future.done():
+                        future.cancel()
+                        scraper_results[name] = 0
+                        print(f"[Pipeline] {name} timed out after 90s")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
 
         summary = " | ".join(f"{k}:{v}" for k, v in scraper_results.items())
         print(f"[Pipeline] Totals — {summary}")
@@ -508,41 +688,76 @@ def run_pipeline_thread(days=7):
 
         sources_with_hits = len([v for v in scraper_results.values() if v > 0])
         pipeline_status = {
+            "run_id":          run_id,
             "running":         False,
             "message":         f"Done! {new_count} new jobs added from {sources_with_hits}/8 sources.",
             "progress":        100,
             "scraper_results": scraper_results,
             "keywords_used":   keywords,
         }
-    except Exception as e:
-        import traceback
-        pipeline_status = {"running": False, "message": f"Error: {str(e)}", "progress": 0}
-        print(traceback.format_exc())
+    except Exception:
+        logger.exception("[Pipeline] run failed")
+        pipeline_status = {"run_id": run_id, "running": False, "message": "Error: pipeline failed", "progress": 0}
+
+
+
+def _call_scraper_with_signature(fn, keywords=None, days=None):
+    """Invokes scraper by inspecting its parameters beforehand to avoid masking internal TypeError bugs."""
+    import inspect
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs = {}
+    if "keywords" in params or has_kwargs:
+        kwargs["keywords"] = keywords
+    if ("days" in params or has_kwargs) and days is not None:
+        kwargs["days"] = days
+    return fn(**kwargs)
 
 
 def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
+    mod = getattr(scraper_fn, "__module__", None)
+    is_enabled = getattr(scraper_fn, "ENABLED", True)
+    if mod and sys.modules.get(mod):
+        is_enabled = getattr(sys.modules[mod], "ENABLED", is_enabled)
+    if not is_enabled:
+        log_scrape(source_name.lower(), "disabled", jobs_found=0, message="Scraper is disabled")
+        return []
+
     try:
-        try:
-            jobs = scraper_fn(keywords=keywords, days=days)
-        except TypeError:
-            try:
-                jobs = scraper_fn(keywords=keywords)
-            except TypeError:
-                jobs = scraper_fn(keywords=keywords[:3] if keywords else [])
+        jobs = _call_scraper_with_signature(scraper_fn, keywords=keywords, days=days)
         for j in jobs:
             j.setdefault("job_type", default_job_type)
+        status = "success" if len(jobs) > 0 else "empty"
+        log_scrape(source_name.lower(), status, len(jobs))
         return jobs
     except Exception as e:
         print(f"[{source_name}] scraper error: {e}")
+        log_scrape(source_name.lower(), "error", message=str(e))
         return []
+
 
 
 @app.route("/api/run-pipeline", methods=["POST"])
 def run_pipeline():
-    if pipeline_status["running"]:
-        return jsonify({"error": "Pipeline already running"}), 400
-    data = request.get_json() or {}
-    days = int(data.get("days", 7))
+    err = require_admin()
+    if err:
+        return err
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
+    try:
+        days = safe_int(data.get("days"), default=7, lo=1, hi=90)
+    except ValueError:
+        return jsonify({"error": "invalid days"}), 400
+    with _pipeline_lock:
+        if pipeline_status.get("running"):
+            return jsonify({"error": "Pipeline already running"}), 409
+        pipeline_status["running"] = True
+        pipeline_status["message"] = "Starting pipeline..."
+        pipeline_status["progress"] = 1
     thread = threading.Thread(target=run_pipeline_thread, args=(days,), daemon=True)
     thread.start()
     return jsonify({"success": True, "message": "Pipeline started"})
@@ -615,43 +830,58 @@ def classify_job(j: dict) -> str:
     stipend = (j.get("stipend") or "").lower()
     duration = (j.get("duration") or "").lower()
     tags = " ".join(j.get("tags", []) if isinstance(j.get("tags"), list) else []).lower()
-    combined = f"{title} {company} {src} {tags}"
 
     # 1. HACKATHONS & COMPETITIONS
-    if any(s in src for s in ["unstop", "devfolio", "hackerearth"]) or \
-       any(k in combined for k in ["hackathon", "challenge", "competition", "datathon", "ideathon", "sprint", "buildathon", "ctf"]):
+    # Must come from a hackathon source OR have specific hackathon keywords in title/tags
+    # Avoid loose words like 'sprint' matching full-time jobs (e.g. 'Product Sprint Lead')
+    hackathon_platforms = ["unstop", "devfolio", "hackerearth"]
+    hackathon_keywords = [
+        "hackathon", "challenge", "competition", "datathon", "ideathon",
+        "buildathon", "code sprint", "ctf"
+    ]
+    is_hackathon_platform = any(s in src for s in hackathon_platforms)
+    has_hackathon_title = any(k in title for k in hackathon_keywords) or any(k in tags for k in hackathon_keywords)
+    if is_hackathon_platform or has_hackathon_title:
         return "hackathon"
 
     # 2. REAL GOVERNMENT / PMIS
-    govt_entities = [
-        "pm internship scheme", "pminternship", "pmis", "ministry of",
-        "niti aayog", "isro", "drdo", "aicte", "csir", "nabard", "nic.in",
-        "meity", "rbi", "sebi", "bhel", "ongc", "iocl", "ntpc", "sail", "hal",
-        "national career service", "upsc", "ssc", "government of india", "govt of",
-        "iit kanpur", "iit roorkee", "iit bombay", "iit delhi", "iit madras", "iit kharagpur",
-        "dst-inspire", "icar", "nielit", "dst", "c-dac"
+    # First priority: check official government domain in URL (.gov.in or .nic.in)
+    is_govt_domain = any(d in url for d in [
+        ".gov.in", ".nic.in", "pminternship.mca.gov.in", "aicte-india.org",
+        "niti.gov.in", "isro.gov.in", "drdo.gov.in", "csir.res.in",
+        "surge.iitk.ac.in", "spark.iitr.ac.in", "sebi.gov.in", "rbi.org.in",
+        "nabard.org", "icar.org.in"
+    ])
+
+    govt_multi_word = [
+        "pm internship scheme", "pminternship", "ministry of", "government of india",
+        "govt of", "national career service", "dst-inspire", "niti aayog",
+        "all india council for technical education", "iit kanpur", "iit roorkee",
+        "iit bombay", "iit delhi", "iit madras", "iit kharagpur"
     ]
-    is_govt_source = any(s in src for s in ["pmis", "niti_aayog", "mygov", "aicte", "govt_portal", "linkedin_govt"]) or \
-                     any(d in url for d in [
-                         "pminternship.mca.gov.in", "aicte-india.org", "niti.gov.in", "gov.in",
-                         "nic.in", "isro.gov.in", "drdo.gov.in", "csir.res.in", "surge.iitk.ac.in",
-                         "spark.iitr.ac.in", "sebi.gov.in", "rbi.org.in", "nabard.org", "nielit.gov.in", "icar.org.in"
-                     ])
-    is_govt_company = any(k in company for k in govt_entities)
-    is_govt_title = any(k in title for k in govt_entities)
+    # Short acronyms MUST match whole words with word boundaries (\b) so 'hal' doesn't match 'shalimar'
+    govt_short_acronyms_pattern = r"\b(isro|drdo|aicte|csir|nabard|meity|rbi|sebi|bhel|ongc|iocl|ntpc|sail|hal|upsc|ssc|nielit|dst|c-dac|pmis)\b"
+
+    is_govt_source = any(s in src for s in ["pmis", "niti_aayog", "mygov", "aicte", "govt_portal", "linkedin_govt"])
+
+    comp_title = f"{company} {title}"
+    has_govt_multi = any(k in comp_title for k in govt_multi_word)
+    has_govt_regex = bool(re.search(govt_short_acronyms_pattern, comp_title, re.IGNORECASE))
+
     private_signals = [
         "pvt ltd", "pvt. ltd", "private limited", "ltd.", "llp", "inc.",
         "technologies", "consultancy", "solutions", "wedding", "elevate labs",
         "corporation private", "services pvt"
     ]
     is_private_co = any(p in company for p in private_signals)
-    is_official_override = any(g in company or g in title for g in [
+    is_official_override = is_govt_domain or any(g in comp_title for g in [
         "government of india", "ministry of", "isro", "drdo", "aicte",
         "niti aayog", "pm internship", "pminternship", "iit kanpur", "iit roorkee"
     ])
 
-    if (is_govt_source or is_govt_company or is_govt_title) and (not is_private_co or is_official_override):
+    if (is_govt_domain or is_govt_source or has_govt_multi or has_govt_regex) and (not is_private_co or is_official_override):
         return "govt"
+
 
     # 3. INTERNSHIP vs FULL-TIME JOB
     intern_keywords = ["intern", "internship", "trainee", "apprentice", "fellow", "fellowship"]
@@ -679,11 +909,36 @@ def classify_job(j: dict) -> str:
 # ── Jobs API ──────────────────────────────────────────────────────────────────
 @app.route("/api/jobs", methods=["GET"])
 def get_jobs():
-    limit        = request.args.get("limit",        100, type=int)
-    min_score    = request.args.get("min_score",    0,   type=int)
+    limit_param = request.args.get("limit")
+    if limit_param is not None:
+        try:
+            limit = safe_int(limit_param, default=50, lo=1, hi=100)
+        except ValueError:
+            return jsonify({"error": "invalid limit"}), 400
+    else:
+        limit = 50
+
+    offset_param = request.args.get("offset")
+    if offset_param is not None:
+        try:
+            offset = safe_int(offset_param, default=0, lo=0, hi=100000)
+        except ValueError:
+            return jsonify({"error": "invalid offset"}), 400
+    else:
+        offset = 0
+
+    sort_param = request.args.get("sort", "score")
+    if sort_param not in ("score", "date"):
+        return jsonify({"error": "invalid sort"}), 400
+
+    try:
+        min_score = safe_int(request.args.get("min_score"), default=0, lo=0, hi=100)
+    except ValueError:
+        return jsonify({"error": "invalid min_score"}), 400
     source       = request.args.get("source",       "")
     search       = request.args.get("search",       "")
     hide_expired = request.args.get("hide_expired", "1") == "1"
+    include_hidden = request.args.get("include_hidden", "0") == "1"
     days         = request.args.get("days",         None, type=int)
     job_type     = request.args.get("job_type",     "")
 
@@ -694,6 +949,7 @@ def get_jobs():
         min_score=float(min_score or 0.0),
         source=source if source else None,
         limit=fetch_limit,
+        include_hidden=include_hidden,
     )
 
     classified_jobs = []
@@ -710,7 +966,7 @@ def get_jobs():
         if "portal" in src or "static" in src or "pmis" in src:
             j["days_ago"] = 0
         else:
-            j["days_ago"] = _calc_days_ago(j.get("scraped_at", ""))
+            j["days_ago"] = _calc_days_ago(j.get("posted_at") or j.get("scraped_at", ""))
 
         if days is not None and j["days_ago"] > days:
             continue
@@ -718,6 +974,18 @@ def get_jobs():
         classified_jobs.append(j)
 
     jobs = classified_jobs
+
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    try:
+        user_scores = get_user_job_scores_map(user["id"], [str(j.get("id")) for j in jobs if j.get("id") is not None])
+        for j in jobs:
+            us = user_scores.get(str(j.get("id")))
+            if us is not None:
+                j["score"] = us["score"]
+                j["match_score"] = us["score"]
+    except Exception as e:
+        logger.warning("[api/jobs] per-user score overlay failed: %s", e)
 
     if job_type and job_type != "all":
         jobs = [j for j in jobs if j.get("job_type", "") == job_type]
@@ -731,11 +999,9 @@ def get_jobs():
         jobs = [j for j in jobs if s in (j.get("title",   "") or "").lower()
                                 or s in (j.get("company", "") or "").lower()]
 
-    # ── Coverage score (Rushi's idea) — computed on-the-fly ─────────────────
+    # ── Coverage score — computed on-the-fly for active user's profile ─────
     try:
-        if os.path.exists("profile.json"):
-            with open("profile.json") as f:
-                profile = json.load(f)
+        if profile:
             profile_skills = (
                 profile.get("summary", {}).get("all_skills")
                 or flatten_skills(profile.get("skills", []))
@@ -751,10 +1017,20 @@ def get_jobs():
         logger.warning("[api/jobs] coverage computation failed: %s", e)
 
     # Coverage filter
-    min_cov = request.args.get("min_coverage", 0, type=int)
+    try:
+        min_cov = safe_int(request.args.get("min_coverage"), default=0, lo=0, hi=100)
+    except ValueError:
+        return jsonify({"error": "invalid min_coverage"}), 400
     if min_cov > 0:
         jobs = [j for j in jobs if j.get("coverage_pct", 0) >= min_cov]
 
+    if sort_param == "date":
+        jobs.sort(key=lambda x: str(x.get("posted_at") or x.get("scraped_at", "")), reverse=True)
+    else:
+        jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+
+    if offset > 0:
+        jobs = jobs[offset:]
     if limit and len(jobs) > limit:
         jobs = jobs[:limit]
 
@@ -764,24 +1040,231 @@ def get_jobs():
 @app.route("/api/jobs/<int:job_id>/coverage", methods=["GET"])
 def get_job_coverage(job_id):
     """Get coverage score for a single job."""
-    if not os.path.exists("profile.json"):
+    profile = _get_active_profile()
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-    with open("profile.json") as f:
-        profile = json.load(f)
     profile_skills = (
         profile.get("summary", {}).get("all_skills")
         or flatten_skills(profile.get("skills", []))
     )
-    jobs = get_all_jobs(limit=100000)
-    job = next((j for j in jobs if j.get("id") == job_id), None)
+    job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
     return jsonify(coverage_score(profile_skills, job))
 
 
+@app.route("/api/job-fit-breakdown/<job_id>", methods=["GET"])
+def job_fit_breakdown(job_id):
+    """Returns detailed skill fit breakdown (matched vs gaps) for a single job."""
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    profile_skills = (
+        profile.get("summary", {}).get("all_skills")
+        or flatten_skills(profile.get("skills", []))
+    )
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+
+    cov = coverage_score(profile_skills, job)
+    explanation = matcher_explain(profile, job)
+    user_sc = get_user_job_score(user["id"], str(job.get("id")))
+    display_score = round(user_sc["score"]) if user_sc else round(job.get("match_score") or 0)
+    return jsonify({
+        "job_id": job.get("id"),
+        "title": job.get("title"),
+        "company": job.get("company"),
+        "score": display_score,
+        "coverage_pct": cov.get("coverage_pct", 0),
+        "level": cov.get("level", "Moderate"),
+        "fit_tier": cov.get("level", "Moderate Match"),
+        "matched_skills": cov.get("matched", []),
+        "missing_skills": cov.get("missing", []),
+        "top_gap": cov.get("missing", ["None"])[0] if cov.get("missing") else None,
+        "explanation": explanation
+    })
+
+
+@app.route("/api/generate-pitch", methods=["POST"])
+def generate_pitch():
+    """
+    Generates a tailored 3-bullet pitch and a cold LinkedIn/email message
+    matching the user's resume skills to this specific job.
+    Uses fast Groq (Qwen 3.8 / GPT-OSS 20B) in ~1.2s with smart offline fallback.
+    """
+    # S7: Rate limiting
+    err = check_llm_rate_limit()
+    if err:
+        return err
+
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "invalid json body"}), 400
+    for f in ("title", "company", "custom_role", "custom_company", "notes"):
+        val = data.get(f)
+        if val and isinstance(val, str) and len(val) > 500:
+            return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
+
+    raw_job_id = data.get("job_id")
+    job_id = raw_job_id if isinstance(raw_job_id, (int, str)) else None
+    title = str(data.get("title") or data.get("custom_role") or "")
+    company = str(data.get("company") or data.get("custom_company") or "")
+    raw_desc = data.get("description")
+    desc = raw_desc[:4000] if isinstance(raw_desc, str) else ""
+    raw_tags = data.get("tags")
+    tags = [str(t) for t in raw_tags[:30]] if isinstance(raw_tags, list) else []
+
+    if job_id:
+        with get_conn() as conn:
+            row = conn.execute("SELECT title, company, description, tags, match_score FROM jobs WHERE id=? OR job_id=?", (job_id, str(job_id))).fetchone()
+            if row:
+                title = row["title"] or title
+                company = row["company"] or company
+                desc = row["description"] or desc
+                try:
+                    tags = json.loads(row["tags"]) if row["tags"] else tags
+                except Exception:
+                    pass
+
+    profile = _get_active_profile()
+    name = profile.get("name") or "Candidate"
+    skills = profile.get("skills") or []
+    if isinstance(skills, dict):
+        skills = skills.get("technical", []) + skills.get("soft", [])
+    skills_str = ", ".join(skills[:15]) if skills else "Python, Web Development, Problem Solving"
+
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        import requests
+        prompt = f"""You are an elite tech career coach.
+Candidate: {name}
+Candidate Skills: {skills_str}
+
+Target Job: {title} at {company}
+Job Description: {desc[:1500]}
+Required/Tagged Skills: {', '.join(tags) if isinstance(tags, list) else str(tags)}
+
+Generate a tailored application pitch in STRICT JSON format:
+{{
+  "pitch_bullets": [
+    "Highlight connecting candidate skill directly to job requirement",
+    "Specific technical capability or project relevance",
+    "Enthusiastic closing value proposition"
+  ],
+  "cold_message": "Under 60 words: Polite, high-impact LinkedIn connection or cold email note to the hiring manager.",
+  "talking_points": ["Key topic 1", "Key topic 2"]
+}}
+"""
+        models = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+        headers = {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"}
+        for m in models:
+            try:
+                res = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": m,
+                        "messages": [
+                            {"role": "system", "content": "You are a professional JSON career assistant. Output only JSON."},
+                            {"role": "user", "content": prompt}
+                        ],
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.2,
+                        "max_tokens": 600
+                    },
+                    timeout=5
+                )
+                if res.status_code == 200:
+                    payload = json.loads(res.json()["choices"][0]["message"]["content"])
+                    return jsonify({
+                        "success": True,
+                        "pitch_bullets": payload.get("pitch_bullets", []),
+                        "cold_message": payload.get("cold_message", ""),
+                        "talking_points": payload.get("talking_points", []),
+                        "model_used": m,
+                        "data": payload
+                    })
+            except Exception:
+                continue
+
+    # Fallback if offline
+    overlapping = [s for s in skills if any(s.lower() in str(t).lower() for t in tags)] or skills[:3]
+    skills_mention = ", ".join(overlapping[:3]) if overlapping else "my technical background"
+    fallback_data = {
+        "pitch_bullets": [
+            f"Strong foundation in {skills_mention} directly aligned with {title} requirements.",
+            f"Demonstrated hands-on project experience solving real-world challenges at speed.",
+            f"Eager to contribute immediately to {company}'s engineering objectives."
+        ],
+        "cold_message": f"Hi! I recently came across the {title} opening at {company}. With hands-on experience in {skills_mention}, I am confident I can add immediate value to your team. I'd love to connect and share my work!",
+        "talking_points": overlapping[:2] or ["Core Software Engineering", "Problem Solving"]
+    }
+    return jsonify({
+        "success": True,
+        "pitch_bullets": fallback_data["pitch_bullets"],
+        "cold_message": fallback_data["cold_message"],
+        "talking_points": fallback_data["talking_points"],
+        "model_used": "offline-template",
+        "data": fallback_data
+    })
+
+
+def _csv_safe(val) -> str:
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+@app.route("/api/export-jobs-csv", methods=["GET"])
+def export_jobs_csv():
+    """
+    Exports saved jobs or applications as a downloadable CSV spreadsheet.
+    """
+    import csv
+    import io
+    from flask import Response
+
+    export_type = request.args.get("type", "saved")  # 'saved' | 'tracker' | 'all'
+    if export_type not in ("saved", "tracker", "all"):
+        return jsonify({"error": "invalid export type"}), 400
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    if export_type == "tracker":
+        writer.writerow(["ID", "Company", "Role", "Stage", "Applied Date", "Notes", "Job URL"])
+        with get_conn() as conn:
+            rows = conn.execute("SELECT id, company, role, stage, applied_at, note, url FROM app_tracker ORDER BY id DESC").fetchall()
+            for r in rows:
+                writer.writerow([r["id"], _csv_safe(r["company"]), _csv_safe(r["role"]), _csv_safe(r["stage"]), _csv_safe(r["applied_at"]), _csv_safe(r["note"] or ""), _csv_safe(r["url"] or "")])
+        filename = "JobSearchy_Applications_Tracker.csv"
+    else:
+        writer.writerow(["Title", "Company", "Location", "Match Score (%)", "Source", "Duration", "Stipend", "URL", "Date Scraped"])
+        with get_conn() as conn:
+            if export_type == "saved":
+                rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs WHERE is_saved=1 ORDER BY match_score DESC").fetchall()
+            else:
+                rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs ORDER BY match_score DESC LIMIT 500").fetchall()
+            for r in rows:
+                writer.writerow([_csv_safe(r["title"]), _csv_safe(r["company"] or ""), _csv_safe(r["location"] or ""), round(r["match_score"] or 0), _csv_safe(r["source"]), _csv_safe(r["duration"] or ""), _csv_safe(r["stipend"] or ""), _csv_safe(r["url"]), _csv_safe(r["scraped_at"] or "")])
+        filename = f"JobSearchy_{export_type.capitalize()}_Jobs.csv"
+
+    output.seek(0)
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
 @app.route("/api/jobs/top", methods=["GET"])
 def get_top():
-    limit = request.args.get("limit", 20, type=int)
+    try:
+        limit = safe_int(request.args.get("limit"), default=20, lo=1, hi=100)
+    except ValueError:
+        return jsonify({"error": "invalid limit"}), 400
     return jsonify(get_top_jobs(limit=limit))
 
 
@@ -792,11 +1275,35 @@ def get_saved():
 
 @app.route("/api/jobs/<int:job_id>/save", methods=["POST"])
 def save_job(job_id):
-    jobs = get_all_jobs(limit=100000)
-    job  = next((j for j in jobs if j.get("id") == job_id), None)
-    currently_saved = job.get("is_saved", False) if job else False
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    currently_saved = bool(job.get("is_saved", 0))
     toggle_saved(job_id, not currently_saved)
     return jsonify({"success": True, "saved": not currently_saved})
+
+
+@app.route("/api/jobs/<job_id>/hide", methods=["POST"])
+def hide_job(job_id):
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    record_feedback(str(job["id"]), "hide")
+    if job.get("job_id") and str(job["job_id"]) != str(job["id"]):
+        record_feedback(str(job["job_id"]), "hide")
+    return jsonify({"success": True, "hidden": True, "job_id": job["id"]})
+
+
+@app.route("/api/jobs/<job_id>/unhide", methods=["POST"])
+def unhide_job_route(job_id):
+    job = get_job_by_id(job_id)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    unhide_job(str(job["id"]))
+    if job.get("job_id"):
+        unhide_job(str(job["job_id"]))
+    return jsonify({"success": True, "hidden": False, "job_id": job["id"]})
+
 
 
 # ── Stats API ─────────────────────────────────────────────────────────────────
@@ -808,11 +1315,23 @@ def get_statistics():
 # ── Send email digest ─────────────────────────────────────────────────────────
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
+    # S1 Security Guard: Require X-Admin-Token
+    err = require_admin()
+    if err:
+        return err
+
+    # S1 Rate Limit: Maximum 3 calls per hour
+    now = time.time()
+    with _digest_lock:
+        _digest_call_timestamps[:] = [t for t in _digest_call_timestamps if now - t < 3600]
+        if len(_digest_call_timestamps) >= 3:
+            return jsonify({"ok": False, "error": "rate limit exceeded: max 3 calls per hour"}), 429
+        _digest_call_timestamps.append(now)
+
     try:
-        data            = request.get_json() or {}
-        recipient_email = data.get("email", "").strip()
-        days            = data.get("days", None)
-        jobs            = get_top_jobs(limit=100)
+        data = request.get_json(silent=True) or {}
+        days = data.get("days", None)
+        jobs = get_top_jobs(limit=100)
 
         if days is not None:
             cutoff = datetime.now() - timedelta(days=int(days))
@@ -833,19 +1352,16 @@ def send_digest():
         else:
             jobs = jobs[:50]
 
-        profile_data = {}
-        if os.path.exists("profile.json"):
-            with open("profile.json") as f:
-                profile_data = json.load(f)
+        profile_data = _get_active_profile()
 
         user_name  = profile_data.get("name", "there")
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
                      flatten_skills(profile_data.get("skills", []))
 
-        # Use provided email or fallback to profile email then env var
-        to_email = recipient_email or profile_data.get("email") or os.getenv("MAIL_TO", "")
+        # S1: Never read recipient from request body. Send strictly to owner's env address.
+        to_email = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
         if not to_email:
-            return jsonify({"error": "No recipient email. Please enter your email address."}), 400
+            return jsonify({"ok": False, "error": "DIGEST_TO not configured"}), 400
 
         result = send_daily_digest(
             jobs,
@@ -853,15 +1369,23 @@ def send_digest():
             user_name=user_name,
             all_skills=all_skills,
         )
-        if result:
-            return jsonify({"success": True, "message": f"Email sent to {to_email}!"})
+        if isinstance(result, dict):
+            if result.get("ok"):
+                return jsonify({"ok": True, "success": True, "sent": result.get("sent", len(jobs)), "message": f"Email digest sent to {to_email}!"})
+            else:
+                reason = result.get("reason", "no jobs to send")
+                err_msg = "No jobs to send" if reason == "no jobs" else "send failed"
+                status_code = 400 if reason == "no jobs" else 500
+                logger.error("[send-digest] Delivery failed from send_daily_digest: %s", reason)
+                return jsonify({"ok": False, "error": err_msg, "reason": reason}), status_code
+        elif result:
+            return jsonify({"ok": True, "success": True, "message": f"Email digest sent to {to_email}!"})
         else:
-            return jsonify({
-                "error": "Email delivery failed. Render free tier blocks outbound SMTP ports (465/587). Please set RESEND_API_KEY in environment variables for instant HTTPS delivery, or verify MAIL_FROM and MAIL_PASS."
-            }), 500
+            logger.error("[send-digest] Delivery failed from send_daily_digest")
+            return jsonify({"ok": False, "error": "send failed"}), 500
     except Exception as e:
-        logger.exception("[send-digest] failed")
-        return jsonify({"error": str(e)}), 500
+        logger.exception("[send-digest] failed: %s", e)
+        return jsonify({"ok": False, "error": "send failed"}), 500
 
 
 # ── Application Tracker API ───────────────────────────────────────────────────
@@ -871,23 +1395,34 @@ def get_tracker():
 
 @app.route("/api/tracker", methods=["POST"])
 def create_tracker():
-    data = request.get_json() or {}
-    if not data.get("company") or not data.get("role"):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
+    company = data.get("company")
+    role = data.get("role")
+    if not isinstance(company, str) or not company.strip() or not isinstance(role, str) or not role.strip():
         return jsonify({"error": "company and role required"}), 400
+    raw_url = data.get("url")
+    raw_url = raw_url.strip() if isinstance(raw_url, str) else ""
+    safe_tracker_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else ""
+    stage = data.get("stage") if isinstance(data.get("stage"), str) and data.get("stage").strip() else "Applied"
+    note = data.get("note") if isinstance(data.get("note"), str) else ""
     entry_id = add_tracker_entry(
-        company=data["company"], role=data["role"],
-        url=data.get("url", ""), stage=data.get("stage", "Applied"),
-        note=data.get("note", "")
+        company=company.strip()[:200], role=role.strip()[:200],
+        url=safe_tracker_url, stage=stage.strip()[:50],
+        note=note[:1000]
     )
     return jsonify({"success": True, "id": entry_id})
 
 @app.route("/api/tracker/<int:entry_id>", methods=["PATCH"])
 def update_tracker(entry_id):
-    data  = request.get_json() or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
     stage = data.get("stage")
-    if not stage:
+    if not isinstance(stage, str) or not stage.strip():
         return jsonify({"error": "stage required"}), 400
-    update_tracker_stage(entry_id, stage)
+    update_tracker_stage(entry_id, stage.strip()[:50])
     return jsonify({"success": True})
 
 @app.route("/api/tracker/<int:entry_id>", methods=["DELETE"])
@@ -899,8 +1434,15 @@ def delete_tracker(entry_id):
 # ── WhatsApp share ────────────────────────────────────────────────────────────
 @app.route("/api/whatsapp-share", methods=["POST"])
 def whatsapp_share():
-    data  = request.get_json() or {}
-    phone = data.get("phone", "").strip().replace(" ", "").replace("-", "")
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid json body"}), 400
+    raw_phone = data.get("phone")
+    phone = str(raw_phone).strip().replace(" ", "").replace("-", "") if raw_phone is not None else ""
+    if phone and not re.match(r"^\+?\d{7,15}$", phone):
+        return jsonify({"error": "invalid phone number"}), 400
     jobs  = get_top_jobs(limit=5)
     if not jobs:
         return jsonify({"error": "No top jobs to share"}), 400
@@ -926,8 +1468,13 @@ def whatsapp_share():
 # ── Pipeline reset ────────────────────────────────────────────────────────────
 @app.route("/api/pipeline-reset", methods=["POST"])
 def pipeline_reset():
+    # S3 Security Guard: Require admin token
+    err = require_admin()
+    if err:
+        return err
     global pipeline_status
-    pipeline_status = {"running": False, "message": "Reset by user.", "progress": 0}
+    with _pipeline_lock:
+        pipeline_status = {"running": False, "message": "Reset by user.", "progress": 0}
     return jsonify({"success": True})
 
 
@@ -941,8 +1488,15 @@ def skill_content():
       content_type — 'flashcard' | 'deep_dive' | 'gap_reason' (default: flashcard)
     Response is cached in SQLite — same skill only costs 1 API call globally.
     """
+    # S7: Rate limiting
+    err = check_llm_rate_limit()
+    if err:
+        return err
+
     skill = (request.args.get("skill") or "").strip()
     content_type = request.args.get("content_type", "flashcard")
+    if len(skill) > 500:
+        return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
     if not skill:
         return jsonify({"error": "skill query param required"}), 400
     if not GEMINI_ENABLED:
@@ -960,15 +1514,17 @@ def flashcards_for_profile():
     Returns flashcards for every skill in the user's profile.
     Each flashcard is cached, so repeat calls are instant and free.
     """
-    if not os.path.exists("profile.json"):
+    profile = _get_active_profile()
+    if not profile:
         return jsonify({"error": "No profile. Upload resume first."}), 400
     if not GEMINI_ENABLED:
         return jsonify({"error": "Gemini helper not available"}), 503
 
-    with open("profile.json") as f:
-        profile = json.load(f)
     skills = flatten_skills(profile.get("skills", []))
-    limit = int(request.args.get("limit", 15))
+    try:
+        limit = safe_int(request.args.get("limit"), default=15, lo=1, hi=100)
+    except ValueError:
+        limit = 15
     skills = skills[:limit]
 
     cards = []
@@ -986,17 +1542,19 @@ def explain_job_score(job_id):
     Returns a detailed breakdown of why a specific job got its match score,
     plus an AI-generated plain-English explanation.
     """
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-    with open("profile.json") as f:
-        profile = json.load(f)
 
-    jobs = get_all_jobs(limit=100000)
-    job = next((j for j in jobs if j.get("id") == job_id), None)
+    job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
 
     details = matcher_explain(profile, job)
+    user_sc = get_user_job_score(user["id"], str(job.get("id")))
+    if user_sc:
+        details["total_score"] = round(user_sc["score"])
 
     prose = None
     if GEMINI_ENABLED:
@@ -1022,11 +1580,13 @@ def explain_job_score(job_id):
 @app.route("/api/profile/update", methods=["POST"])
 def update_profile():
     """
-    Update fields of profile.json (add/remove skills, edit name, college, etc.).
+    Update fields of the user's DB profile (add/remove skills, edit name, college, etc.).
     Body: {field: value, field2: value2}. Only whitelisted fields can be changed.
     Triggers a background rescore on skill changes.
     """
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile to edit. Upload a resume first."}), 400
 
     data = request.get_json() or {}
@@ -1037,9 +1597,6 @@ def update_profile():
     if not updates:
         return jsonify({"error": "No valid fields to update."}), 400
 
-    with open("profile.json") as f:
-        profile = json.load(f)
-
     profile.update(updates)
 
     # Keep summary.all_skills in sync if skills changed
@@ -1048,29 +1605,27 @@ def update_profile():
         profile["skills"] = skills_list
         profile.setdefault("summary", {})["all_skills"] = skills_list
 
-    with open("profile.json", "w") as f:
-        json.dump(profile, f, indent=2)
+    _save_active_profile(profile, user_id=user["id"])
 
     # Kick off background rescore if skills changed
-    if "skills" in updates and not rescore_status.get("running"):
-        threading.Thread(target=_rescore_all_jobs, args=(profile,), daemon=True).start()
+    if "skills" in updates and not _get_user_rescore_status(user["id"]).get("running"):
+        threading.Thread(target=_rescore_all_jobs, args=(profile, user["id"]), daemon=True).start()
 
     return jsonify({"success": True, "profile": profile, "rescoring": "skills" in updates})
 
 
 @app.route("/api/profile/add-skill", methods=["POST"])
 def add_skill():
-    """Adds a single skill to the profile."""
+    """Adds a single skill to the user's profile."""
     data = request.get_json() or {}
     new_skill = (data.get("skill") or "").strip().lower()
     if not new_skill:
         return jsonify({"error": "skill required"}), 400
 
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-
-    with open("profile.json") as f:
-        profile = json.load(f)
 
     skills = flatten_skills(profile.get("skills", []))
     if new_skill in [s.lower() for s in skills]:
@@ -1080,28 +1635,26 @@ def add_skill():
     profile["skills"] = skills
     profile.setdefault("summary", {})["all_skills"] = skills
 
-    with open("profile.json", "w") as f:
-        json.dump(profile, f, indent=2)
+    _save_active_profile(profile, user_id=user["id"])
 
-    if not rescore_status.get("running"):
-        threading.Thread(target=_rescore_all_jobs, args=(profile,), daemon=True).start()
+    if not _get_user_rescore_status(user["id"]).get("running"):
+        threading.Thread(target=_rescore_all_jobs, args=(profile, user["id"]), daemon=True).start()
 
     return jsonify({"success": True, "skills": skills, "rescoring": True})
 
 
 @app.route("/api/profile/remove-skill", methods=["POST"])
 def remove_skill():
-    """Removes a single skill from the profile."""
+    """Removes a single skill from the user's profile."""
     data = request.get_json() or {}
     skill_to_remove = (data.get("skill") or "").strip().lower()
     if not skill_to_remove:
         return jsonify({"error": "skill required"}), 400
 
-    if not os.path.exists("profile.json"):
+    user = _get_current_user()
+    profile = _get_active_profile(user["id"])
+    if not profile:
         return jsonify({"error": "No profile"}), 400
-
-    with open("profile.json") as f:
-        profile = json.load(f)
 
     skills = flatten_skills(profile.get("skills", []))
     filtered = [s for s in skills if s.lower() != skill_to_remove]
@@ -1111,11 +1664,10 @@ def remove_skill():
     profile["skills"] = filtered
     profile.setdefault("summary", {})["all_skills"] = filtered
 
-    with open("profile.json", "w") as f:
-        json.dump(profile, f, indent=2)
+    _save_active_profile(profile, user_id=user["id"])
 
-    if not rescore_status.get("running"):
-        threading.Thread(target=_rescore_all_jobs, args=(profile,), daemon=True).start()
+    if not _get_user_rescore_status(user["id"]).get("running"):
+        threading.Thread(target=_rescore_all_jobs, args=(profile, user["id"]), daemon=True).start()
 
     return jsonify({"success": True, "skills": filtered, "rescoring": True})
 
@@ -1165,8 +1717,9 @@ def track_interaction():
                 (int(job_id), action, time.time()),
             )
         return jsonify({"success": True})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("[track-interaction] failed")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 @app.route("/api/interaction-stats", methods=["GET"])
@@ -1176,8 +1729,9 @@ def interaction_stats():
         with get_conn() as conn:
             rows = conn.execute("SELECT action, COUNT(*) FROM user_interactions GROUP BY action").fetchall()
             return jsonify({row[0]: row[1] for row in rows})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("[interaction-stats] failed")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 # ── In-App Scheduled Automation (4x Daily Pipeline for Production) ────────────
@@ -1204,7 +1758,7 @@ def _start_background_scheduler():
     t.start()
     logger.info("[AutoScheduler] In-app 4x daily automation thread initialized.")
 
-if os.getenv("ENABLE_SCHEDULER", "0") == "1" or __name__ == "__main__":
+if os.getenv("ENABLE_SCHEDULER", "0") == "1":
     _start_background_scheduler()
 
 
@@ -1214,6 +1768,8 @@ if __name__ == "__main__":
             sys.stdout.reconfigure(encoding="utf-8")
         except Exception:
             pass
-    print("[JobSearchy] Server starting at http://localhost:5000")
+    port = int(os.environ.get("PORT", 5000))
+    debug_mode = os.environ.get("FLASK_DEBUG") == "1"
+    print(f"[JobSearchy] Server starting at http://127.0.0.1:{port} (debug={debug_mode})")
     print("[JobSearchy] Supported Resume Formats: PDF, DOCX, DOC")
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    app.run(debug=debug_mode, host="127.0.0.1", port=port)

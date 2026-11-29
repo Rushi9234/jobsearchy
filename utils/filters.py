@@ -28,35 +28,48 @@ TRUSTED_SOURCES = {
 ALWAYS_KEEP_TYPES = {"hackathon", "internship"}
 
 
-def _is_spam(job: dict) -> bool:
-    """Returns True if job looks like spam/MLM/irrelevant listing."""
+FILTER_VERSION = 1
+
+
+def check_spam(job: dict) -> Tuple[bool, str]:
+    """Returns (is_spam, reason)."""
     title = (job.get("title") or "").strip().lower()
     url = (job.get("url") or "").strip()
 
-    # Empty title or url = definitely skip
-    if not title or not url:
-        return True
+    if not title:
+        return True, "empty_title"
+    if not url:
+        return True, "empty_url"
 
-    # Check spam keywords across all platforms
     for pat in SPAM_TITLE_PATTERNS:
         if re.search(pat, title, re.IGNORECASE):
-            return True
+            return True, f"spam_pattern:{pat}"
 
-    return False
+    return False, ""
+
+
+def _is_spam(job: dict) -> bool:
+    """Returns True if job looks like spam/MLM/irrelevant listing."""
+    is_spam, _ = check_spam(job)
+    return is_spam
 
 
 def filter_jobs(jobs: list) -> Tuple[list, list]:
     """
     Filter job list into (accepted, rejected).
     Conservative — only removes clear spam to avoid hiding valid roles.
-    Usage: accepted, _ = filter_jobs(jobs)
+    Records reject_reason on rejected jobs.
     """
     accepted = []
     rejected = []
 
     for job in jobs:
-        if _is_spam(job):
-            rejected.append(job)
+        is_spam, reason = check_spam(job)
+        if is_spam:
+            j = dict(job)
+            j["reject_reason"] = reason
+            j["filter_version"] = FILTER_VERSION
+            rejected.append(j)
         else:
             accepted.append(job)
 

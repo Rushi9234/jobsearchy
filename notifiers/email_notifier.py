@@ -32,13 +32,18 @@ def _get_config() -> dict:
                     k, v = line.split("=", 1)
                     os.environ.setdefault(k.strip(), v.strip())
 
+    try:
+        smtp_port = int(os.getenv("SMTP_PORT", "465"))
+    except ValueError:
+        smtp_port = 465
+
     cfg = {
         "resend_api_key":  os.getenv("RESEND_API_KEY", "").strip(),
         "sender_email":    os.getenv("MAIL_FROM") or os.getenv("EMAIL_SENDER"),
         "sender_password": os.getenv("MAIL_PASS") or os.getenv("EMAIL_PASSWORD"),
         "recipient_email": os.getenv("MAIL_TO") or os.getenv("EMAIL_RECIPIENT"),
         "smtp_host":       os.getenv("SMTP_HOST", "smtp.gmail.com"),
-        "smtp_port":       int(os.getenv("SMTP_PORT", "465")),
+        "smtp_port":       smtp_port,
     }
 
     return cfg
@@ -73,8 +78,8 @@ def _job_card(job: dict) -> str:
     location = html.escape(str(job.get("location") or "India"))
     title    = html.escape(str(job.get("title", "Opportunity")))
     company  = html.escape(str(job.get("company", "Company")))
-    raw_url  = str(job.get("url", "#"))
-    url      = html.escape(raw_url) if raw_url.startswith("http") else "#"
+    raw_url  = str(job.get("url", "#")).strip()
+    url      = html.escape(raw_url) if raw_url.lower().startswith(("http://", "https://")) else "#"
 
     tags_html = "".join(
         f'<span style="display:inline-block;background:#f0f9ff;color:#0369a1;'
@@ -269,7 +274,8 @@ def _build_html(
     above_30     = sum(1 for j in jobs if j.get("match_score",0) >= 30)
     source_count = len(set(j.get("source","") for j in jobs))
 
-    first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
+    raw_first = user_name.split()[0] if user_name and user_name != "there" else "there"
+    first_name = html.escape(raw_first)
 
     top_section         = _section("Top Matches For You", "&#9733;", top, "#2563eb")
     internship_section  = _section("Internships", "&#128188;", remaining_internships, "#16a34a")
@@ -394,9 +400,9 @@ def _build_html(
         {PLATFORM_TAGLINE}
       </div>
       <div style="font-size:11px;color:#cbd5e1;">
-        Scanned on {date_str} at {time_str} &nbsp;Â·&nbsp;
-        Built by Rushikesh Kedar, MITAOE Pune &nbsp;Â·&nbsp;
-        <a href="https://github.com/Rushi9234"
+        Scanned on {date_str} at {time_str} &nbsp;&middot;&nbsp;
+        Powered by JobSearchy &nbsp;&middot;&nbsp;
+        <a href="https://github.com/Rushi9234/jobsearchy"
            style="color:#94a3b8;text-decoration:none;">GitHub</a>
       </div>
     </td>
@@ -432,9 +438,17 @@ def _build_plain(jobs: list, user_name: str = "there") -> str:
     lines += [
         "—",
         "Powered by JobSearchy — AI Job Discovery",
-        "Built by Rushikesh Kedar, MITAOE Pune",
     ]
     return "\n".join(lines)
+
+
+class EmailResult(dict):
+    """Result dictionary for email notifier with boolean evaluation support."""
+    def __init__(self, ok: bool, sent: int = 0, reason: str = ""):
+        super().__init__(ok=ok, sent=sent, reason=reason)
+
+    def __bool__(self):
+        return bool(self.get("ok"))
 
 
 def send_daily_digest(
@@ -442,10 +456,10 @@ def send_daily_digest(
     recipient_email: Optional[str] = None,
     user_name: str = "there",
     all_skills: list = None,
-) -> bool:
+) -> EmailResult:
     if not jobs:
         logger.info("[Email] No jobs to send.")
-        return True
+        return EmailResult(ok=False, sent=0, reason="no jobs")
 
     cfg = _get_config()
     if recipient_email and recipient_email.strip():
@@ -453,9 +467,15 @@ def send_daily_digest(
 
     if not all([cfg["sender_email"], cfg["sender_password"], cfg["recipient_email"]]):
         logger.error("[Email] Missing MAIL_FROM, MAIL_PASS or MAIL_TO in environment")
-        return False
+        return EmailResult(ok=False, sent=0, reason="missing credentials")
 
-    first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
+    rec = str(cfg["recipient_email"])
+    if "\r" in rec or "\n" in rec or "," in rec or "@" not in rec:
+        logger.error("[Email] Invalid recipient address rejected")
+        return EmailResult(ok=False, sent=0, reason="invalid recipient")
+
+    safe_user = str(user_name or "").replace("\r", "").replace("\n", "")
+    first_name = safe_user.split()[0] if safe_user and safe_user != "there" else "there"
     top_score  = max((j.get("match_score",0) for j in jobs), default=0)
     subject    = f"JobSearchy — Hey {first_name} — {len(jobs)} opportunities found! Top score: {int(top_score)}/100"
 
@@ -463,8 +483,19 @@ def send_daily_digest(
     if cfg.get("resend_api_key"):
         try:
             from_field = "JobSearchy <onboarding@resend.dev>"
-            if cfg.get("sender_email") and "@" in cfg["sender_email"] and "<" in cfg["sender_email"]:
-                from_field = cfg["sender_email"]
+            if cfg.get("sender_email") and "@" in cfg["sender_email"]:
+                if "<" in cfg["sender_email"]:
+                    from_field = cfg["sender_email"]
+                else:
+                    from_field = f"JobSearchy <{cfg['sender_email']}>"
+
+            if "onboarding@resend.dev" in from_field:
+                logger.warning(
+                    "[Email via Resend] Using Resend sandbox sender (%s). "
+                    "Note: onboarding@resend.dev can only deliver to the verified account owner email. "
+                    "To send to external recipients, configure a verified domain in MAIL_FROM.",
+                    from_field
+                )
 
             payload = {
                 "from": from_field,
@@ -484,16 +515,24 @@ def send_daily_digest(
             )
             if resp.status_code in (200, 201):
                 logger.info("[Email via Resend HTTPS] Successfully sent to %s (%d jobs)", cfg["recipient_email"], len(jobs))
-                return True
+                return EmailResult(ok=True, sent=len(jobs), reason="sent via Resend")
             else:
-                logger.error("[Email via Resend] API returned HTTP %d: %s", resp.status_code, resp.text)
+                err_text = resp.text
+                if "onboarding@resend.dev" in from_field and ("domain" in err_text.lower() or "verify" in err_text.lower() or resp.status_code == 403):
+                    logger.error(
+                        "[Email via Resend] Delivery failed (HTTP %d): %s. "
+                        "onboarding@resend.dev cannot send to external recipients. Please verify a domain and set MAIL_FROM.",
+                        resp.status_code, err_text
+                    )
+                else:
+                    logger.error("[Email via Resend] API returned HTTP %d: %s", resp.status_code, err_text)
         except Exception as e:
             logger.error("[Email via Resend] Request error: %s", e)
 
     # Strategy 2: Direct SMTP (Timeout=8 prevents Render socket hangs)
     if not all([cfg.get("sender_email"), cfg.get("sender_password"), cfg.get("recipient_email")]):
         logger.error("[Email] Missing credentials. Set RESEND_API_KEY (recommended for Render) or MAIL_FROM/MAIL_PASS in environment.")
-        return False
+        return EmailResult(ok=False, sent=0, reason="missing credentials")
 
     try:
         import ssl
@@ -519,16 +558,16 @@ def send_daily_digest(
                 server.sendmail(cfg["sender_email"], cfg["recipient_email"], msg.as_string())
 
         logger.info("[Email via SMTP] Sent to %s (%d jobs)", cfg["recipient_email"], len(jobs))
-        return True
+        return EmailResult(ok=True, sent=len(jobs), reason="sent via SMTP")
     except smtplib.SMTPAuthenticationError:
         logger.error("[Email] Auth failed — check MAIL_FROM and MAIL_PASS (use Gmail App Password)")
-        return False
+        return EmailResult(ok=False, sent=0, reason="smtp authentication failed")
     except (TimeoutError, smtplib.SMTPConnectError, OSError) as e:
         logger.error("[Email] Connection timed out / blocked: %s. On Render free tier, outbound SMTP ports 465/587 are blocked. Please set RESEND_API_KEY.", e)
-        return False
+        return EmailResult(ok=False, sent=0, reason=f"smtp connection error: {e}")
     except Exception as e:
         logger.error("[Email] Error: %s", e)
-        return False
+        return EmailResult(ok=False, sent=0, reason=f"send error: {e}")
 
 
 def send_alert_email(job: dict) -> bool:
@@ -550,7 +589,7 @@ if __name__ == "__main__":
     ]
     ok = send_daily_digest(
         test_jobs,
-        user_name="Rushikesh Baban Kedar",
+        user_name="Test Candidate",
         all_skills=["python","pandas","xgboost","scikit-learn","econometrics"]
     )
     print("âœ… Email sent!" if ok else "âŒ Failed — check searchy.env")

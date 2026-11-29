@@ -26,7 +26,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("searchy.main")
 
-from database.db import init_db, insert_job, mark_seen, is_seen, get_unnotified_jobs, \
+from database.db import init_db, insert_job, insert_jobs, mark_seen, mark_seen_many, is_seen, filter_unseen, get_unnotified_jobs, \
     mark_notified, log_scrape, get_stats
 from utils.resume_parser import load_profile, parse_resume, save_profile
 from utils.matcher import batch_score
@@ -56,27 +56,65 @@ from notifiers.email_notifier import send_daily_digest as email_digest
 
 
 # ── Config ─────────────────────────────────────────────────────────────────────
-SCRAPE_KEYWORDS = [
-    # Core data/ML
-    "python", "machine learning", "data science", "data analyst",
-    "data analytics", "nlp", "deep learning",
-    # Research/Quant (Rushikesh's profile)
-    "econometrics", "quantitative research", "statistical analysis",
-    "business analytics", "research analyst", "data research",
-    "xgboost", "predictive modeling", "statistical modeling",
-    # Web/Backend (for broader coverage)
-    "flask", "django", "react", "backend", "api",
-]
+from utils.keywords import build_keywords, DEFAULT_BASE_KEYWORDS
+
+SCRAPE_KEYWORDS = DEFAULT_BASE_KEYWORDS
 MIN_SCORE_FOR_ALERT    = 30.0   # Send real-time alert above this score
 MIN_SCORE_FOR_DIGEST   = 20.0   # Include in daily digest above this
 PAGES_PER_KEYWORD      = 1      # Internshala pages per keyword
 FETCH_FULL_DESCRIPTION = False  # True = slower but better scoring
 
 
+def get_active_keywords(profile: dict = None, base_keywords: list = None) -> list:
+    """
+    Dynamically generates scraper search keywords by combining candidate skills
+    and domain recommendations via utils.keywords.build_keywords.
+    """
+    return build_keywords(profile, max_keywords=15)
+
+
+def _call_scraper_with_signature(fn, keywords=None, days=None):
+    """Invokes scraper by inspecting its parameters beforehand to avoid masking internal TypeError bugs."""
+    import inspect
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs = {}
+    if "keywords" in params or has_kwargs:
+        kwargs["keywords"] = keywords
+    if ("days" in params or has_kwargs) and days is not None:
+        kwargs["days"] = days
+    return fn(**kwargs)
+
+
+def _run_scraper_task(name, fn, kw, jtype):
+    mod = getattr(fn, "__module__", None)
+    is_enabled = getattr(fn, "ENABLED", True)
+    if mod and sys.modules.get(mod):
+        is_enabled = getattr(sys.modules[mod], "ENABLED", is_enabled)
+    if not is_enabled:
+        logger.info("  %s → disabled", name)
+        log_scrape(name.lower(), "disabled", jobs_found=0, message="Scraper is disabled")
+        return []
+
+    try:
+        jobs = _call_scraper_with_signature(fn, keywords=kw)
+        for j in jobs:
+            j.setdefault("job_type", jtype)
+        logger.info("  %s → %d listings", name, len(jobs))
+        status = "success" if len(jobs) > 0 else "empty"
+        log_scrape(name.lower(), status, len(jobs))
+        return jobs
+    except Exception as e:
+        logger.error("  %s failed: %s", name, e)
+        log_scrape(name.lower(), "error", message=str(e))
+        return []
+
+
 def run_pipeline(
     send_telegram: bool = True,
-    send_email:    bool = True,
-    digest_only:   bool = False,
+    send_email: bool = True,
+    digest_only: bool = False,
 ) -> dict:
     """
     Full Searchy pipeline. Returns a summary dict with counts.
@@ -90,59 +128,59 @@ def run_pipeline(
     init_db()
 
     # ── Step 2: Load user profile ─────────────────────────────────────────────
-    try:
-        profile = load_profile()
-        logger.info("Profile loaded: %s | Skills: %d",
-                    profile.get("name"), len(profile.get("summary", {}).get("all_skills", [])))
-    except FileNotFoundError:
-        logger.error("No profile.json found. Run: python utils/resume_parser.py <resume.pdf>")
+    profile = load_profile()
+    if not profile:
+        logger.error("No profile found. Run with --parse-resume <file.pdf> first.")
         return {"error": "no_profile"}
+
+    logger.info("Profile loaded for: %s (%s)",
+                profile.get("name", "Unknown"), profile.get("college", "Unknown"))
+
+    active_keywords = get_active_keywords(profile, SCRAPE_KEYWORDS)
+    logger.info("Dynamic scrape keywords (%d active): %s", len(active_keywords), ", ".join(active_keywords[:8]))
 
     # ── Step 3: Scrape all sources in parallel ────────────────────────────────
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
+
     scraper_configs = [
-        ("Internshala", scrape_internshala, SCRAPE_KEYWORDS, "internship"),
-        ("LinkedIn",    scrape_linkedin,    SCRAPE_KEYWORDS, "job"),
-        ("Wellfound",   scrape_wellfound,   SCRAPE_KEYWORDS, "job"),
-        ("Unstop",      scrape_unstop,      SCRAPE_KEYWORDS, "hackathon"),
-        ("Devfolio",    scrape_devfolio,    SCRAPE_KEYWORDS, "hackathon"),
-        ("HackerEarth", scrape_hackerearth, SCRAPE_KEYWORDS, "hackathon"),
-        ("Naukri",      scrape_naukri,      SCRAPE_KEYWORDS, "job"),
+        ("Internshala", scrape_internshala, active_keywords, "internship"),
+        ("LinkedIn",    scrape_linkedin,    active_keywords, "job"),
+        ("Wellfound",   scrape_wellfound,   active_keywords, "job"),
+        ("Unstop",      scrape_unstop,      active_keywords, "hackathon"),
+        ("Devfolio",    scrape_devfolio,    active_keywords, "hackathon"),
+        ("HackerEarth", scrape_hackerearth, active_keywords, "hackathon"),
+        ("Naukri",      scrape_naukri,      active_keywords, "job"),
         ("Govt",        lambda **kw: scrape_govt(), None, "internship"),
-        ("PMIS",        lambda **kw: scrape_pmis(keywords=kw.get("keywords")), SCRAPE_KEYWORDS, "internship"),
-        ("OpenJobs",    lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), SCRAPE_KEYWORDS, "job"),
+        ("PMIS",        lambda **kw: scrape_pmis(keywords=kw.get("keywords")), active_keywords, "internship"),
+        ("OpenJobs",    lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), active_keywords, "job"),
     ]
 
-    def _run(name, fn, kw, jtype):
-        try:
-            try:
-                jobs = fn(keywords=kw)
-            except TypeError:
-                jobs = fn(keywords=kw[:3])
-            for j in jobs:
-                j.setdefault("job_type", jtype)
-            logger.info("  %s → %d listings", name, len(jobs))
-            log_scrape(name.lower(), "success", len(jobs))
-            return jobs
-        except Exception as e:
-            logger.error("  %s failed: %s", name, e)
-            log_scrape(name.lower(), "error", message=str(e))
-            return []
-
     all_raw_jobs = []
-    with ThreadPoolExecutor(max_workers=7) as executor:
-        futures = {executor.submit(_run, n, fn, kw, jt): n for n, fn, kw, jt in scraper_configs}
-        for future in as_completed(futures):
-            all_raw_jobs.extend(future.result())
+    executor = ThreadPoolExecutor(max_workers=7)
+    try:
+        futures = {executor.submit(_run_scraper_task, n, fn, kw, jt): n for n, fn, kw, jt in scraper_configs}
+
+        try:
+            for future in as_completed(futures, timeout=90):
+                try:
+                    all_raw_jobs.extend(future.result())
+                except Exception as e:
+                    logger.error("Scraper future failed: %s", e)
+        except TimeoutError:
+            for future, name in futures.items():
+                if not future.done():
+                    future.cancel()
+                    logger.warning("Scraper %s timed out after 90s", name)
+                    log_scrape(name.lower(), "timeout", message="Scraper timed out after 90s")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
 
     logger.info("Total raw listings: %d", len(all_raw_jobs))
 
     # ── Step 4: Deduplicate against seen_jobs ─────────────────────────────────
-    new_jobs = [
-        j for j in all_raw_jobs
-        if not is_seen(j["job_id"], j["source"])
-    ]
+    new_jobs = filter_unseen(all_raw_jobs)
     logger.info("New (unseen) listings: %d", len(new_jobs))
 
     if not new_jobs:
@@ -159,15 +197,10 @@ def run_pipeline(
                 scored_jobs[0]["match_score"] if scored_jobs else 0)
 
     # ── Step 7: Persist to DB + mark seen ────────────────────────────────────
-    saved_count = 0
-    for job in scored_jobs:
-        if insert_job(job):
-            saved_count += 1
-        mark_seen(job["job_id"], job["source"])
-
-    # Also mark rejected jobs as seen so we don't re-evaluate them
-    for job in rejected:
-        mark_seen(job["job_id"], job["source"])
+    saved_count = insert_jobs(scored_jobs)
+    all_seen = [(j["job_id"], j["source"], None) for j in scored_jobs if j.get("job_id")]
+    all_seen += [(j["job_id"], j["source"], j.get("reject_reason", "filtered")) for j in rejected if j.get("job_id")]
+    mark_seen_many(all_seen)
 
     logger.info("Saved %d new jobs to DB", saved_count)
 
@@ -176,23 +209,30 @@ def run_pipeline(
     digest_jobs     = [j for j in scored_jobs if j["match_score"] >= MIN_SCORE_FOR_DIGEST]
     notified_ids    = []
 
+    sent_count = 0
     if send_telegram and not digest_only and high_score_jobs:
         logger.info("Sending %d Telegram alerts...", len(high_score_jobs))
         sent = send_job_alerts(high_score_jobs)
+        sent_count += (sent or 0)
         logger.info("  Telegram: %d sent", sent)
 
+    email_ok = False
     if send_email and digest_jobs:
         logger.info("Sending email digest (%d jobs)...", len(digest_jobs))
         ok = email_digest(digest_jobs)
+        email_ok = bool(ok)
         logger.info("  Email: %s", "sent" if ok else "failed")
 
     if digest_only and send_telegram and digest_jobs:
         tg_digest(digest_jobs[:10])
+        sent_count += 1
 
-    # Mark all alerted jobs as notified
-    notified_ids = [j.get("id") or j.get("job_id") for j in high_score_jobs if (j.get("id") or j.get("job_id"))]
-    if notified_ids:
-        mark_notified(notified_ids)
+    # Mark all alerted jobs as notified strictly if notification was sent
+    if sent_count > 0 or email_ok:
+        notified_ids = [j.get("id") or j.get("job_id") for j in high_score_jobs if (j.get("id") or j.get("job_id"))]
+        if notified_ids:
+            mark_notified(notified_ids)
+
 
     # ── Summary ───────────────────────────────────────────────────────────────
     elapsed = (datetime.now() - start_time).seconds

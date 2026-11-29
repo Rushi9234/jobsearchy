@@ -15,13 +15,16 @@ from typing import Dict, List, Any, Optional
 logger = logging.getLogger(__name__)
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODELS = [
-    "qwen/qwen3.8-27b",
-    "openai/gpt-oss-20b",
+DEFAULT_GROQ_MODELS = [
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
 ]
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash"]
+env_groq_model = os.getenv("GROQ_MODEL")
+GROQ_MODELS = [env_groq_model] + [m for m in DEFAULT_GROQ_MODELS if m != env_groq_model] if env_groq_model else DEFAULT_GROQ_MODELS
+
+DEFAULT_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+env_gemini_model = os.getenv("GEMINI_MODEL")
+GEMINI_MODELS = [env_gemini_model] + [m for m in DEFAULT_GEMINI_MODELS if m != env_gemini_model] if env_gemini_model else DEFAULT_GEMINI_MODELS
 
 
 def _build_system_prompt(profile: Dict[str, Any], top_jobs: List[Dict[str, Any]], career_gps: Dict[str, Any]) -> str:
@@ -77,14 +80,14 @@ def _chat_with_groq(messages: List[Dict[str, str]], api_key: str) -> Optional[st
             "model": model,
             "messages": messages,
             "temperature": 0.5,
-            "max_tokens": 800,
+            "max_tokens": 600,
         }
         try:
             resp = requests.post(GROQ_ENDPOINT, headers=headers, json=payload, timeout=5)
             if resp.status_code == 200:
                 data = resp.json()
                 logger.info(f"[Joby Groq] Generated reply using {model}")
-                return data["choices"][0]["message"]["content"].strip()
+                return data["choices"][0]["message"]["content"].strip(), model
             elif resp.status_code in (404, 400, 429):
                 logger.info(f"[Joby Groq] Model {model} status {resp.status_code}. Trying next model...")
                 continue
@@ -97,10 +100,10 @@ def _chat_with_groq(messages: List[Dict[str, str]], api_key: str) -> Optional[st
             logger.warning("[Joby Groq] Model %s failed: %s", model, e)
             continue
 
-    return None
+    return None, None
 
 
-def _chat_with_gemini(system_prompt: str, user_message: str, api_key: str) -> Optional[str]:
+def _chat_with_gemini(system_prompt: str, user_message: str, api_key: str):
     """Chat completion via Google Gemini across active models."""
     try:
         from google import genai
@@ -116,18 +119,18 @@ def _chat_with_gemini(system_prompt: str, user_message: str, api_key: str) -> Op
                     contents=prompt,
                     config=genai_types.GenerateContentConfig(
                         temperature=0.5,
-                        max_output_tokens=800,
+                        max_output_tokens=600,
                     ),
                 )
                 logger.info(f"[Joby Gemini] Generated reply using {model}")
-                return response.text.strip()
+                return response.text.strip(), model
             except Exception as e:
                 logger.info(f"[Joby Gemini] Model {model} failed: {e}. Trying next...")
                 continue
-        return None
+        return None, None
     except Exception as e:
         logger.warning("[Joby Gemini] Request failed: %s", e)
-        return None
+        return None, None
 
 
 def _smart_offline_reply(message: str, profile: Dict[str, Any], top_jobs: List[Dict[str, Any]], career_gps: Dict[str, Any]) -> str:
@@ -253,17 +256,20 @@ def generate_joby_reply(
             messages.append({"role": role, "content": h.get("text", "")})
         messages.append({"role": "user", "content": message})
         
-        reply = _chat_with_groq(messages, groq_key)
+        reply, used_model = _chat_with_groq(messages, groq_key)
         if reply:
-            return {"reply": reply, "model": "groq-llama-3.3-70b", "status": "success"}
+            return {"reply": reply, "text": reply, "source": "llm", "model": used_model, "status": "success"}
 
-    # 2. Try Gemini 2.0 Flash
+    # 2. Try Gemini
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     if gemini_key:
-        reply = _chat_with_gemini(sys_prompt, message, gemini_key)
+        reply, used_model = _chat_with_gemini(sys_prompt, message, gemini_key)
         if reply:
-            return {"reply": reply, "model": "gemini-2.0-flash", "status": "success"}
+            return {"reply": reply, "text": reply, "source": "llm", "model": used_model, "status": "success"}
 
-    # 3. Smart Contextual Offline Rules Engine
+    # 3. Smart Contextual Offline Rules Engine (fallback)
     reply = _smart_offline_reply(message, profile, top_jobs, career_gps)
-    return {"reply": reply, "model": "joby-smart-engine", "status": "success"}
+    return {"reply": reply, "text": reply, "source": "fallback", "model": "offline-rules", "status": "success"}
+
+
+ask_joby = generate_joby_reply

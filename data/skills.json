@@ -1,0 +1,1114 @@
+{
+  "python": [
+    "py",
+    "python3",
+    "python2"
+  ],
+  "javascript": [
+    "js",
+    "es6",
+    "ecmascript"
+  ],
+  "typescript": [
+    "ts"
+  ],
+  "golang": [
+    "go",
+    "golang"
+  ],
+  "rust": [
+    "rust-lang"
+  ],
+  "java": [
+    "core java",
+    "java 8",
+    "java 11",
+    "java 17"
+  ],
+  "c++": [
+    "cpp",
+    "cplusplus"
+  ],
+  "c": [
+    "c language"
+  ],
+  "c#": [
+    "csharp",
+    ".net",
+    "dotnet"
+  ],
+  "ruby": [
+    "ruby on rails",
+    "rails"
+  ],
+  "php": [
+    "php7",
+    "php8"
+  ],
+  "swift": [
+    "swiftui",
+    "ios swift"
+  ],
+  "kotlin": [
+    "android kotlin"
+  ],
+  "r": [
+    "r language",
+    "r programming"
+  ],
+  "scala": [
+    "scala functional"
+  ],
+  "dart": [
+    "flutter dart"
+  ],
+  "sql": [
+    "structured query language",
+    "rdbms"
+  ],
+  "bash": [
+    "shell script",
+    "shell scripting",
+    "sh",
+    "zsh"
+  ],
+  "html": [
+    "html5"
+  ],
+  "css": [
+    "css3",
+    "scss",
+    "sass",
+    "tailwind",
+    "bootstrap"
+  ],
+  "react": [
+    "reactjs",
+    "react.js",
+    "react native"
+  ],
+  "nextjs": [
+    "next.js",
+    "next"
+  ],
+  "vue": [
+    "vuejs",
+    "vue.js",
+    "vue3",
+    "nuxt"
+  ],
+  "angular": [
+    "angularjs",
+    "angular 2+"
+  ],
+  "svelte": [
+    "sveltejs",
+    "sveltekit"
+  ],
+  "nodejs": [
+    "node",
+    "node.js"
+  ],
+  "express": [
+    "expressjs",
+    "express.js"
+  ],
+  "nestjs": [
+    "nest.js"
+  ],
+  "fastapi": [
+    "fast-api"
+  ],
+  "flask": [
+    "flask web"
+  ],
+  "django": [
+    "django orm",
+    "django rest framework",
+    "drf"
+  ],
+  "spring boot": [
+    "spring",
+    "springboot",
+    "spring mvc"
+  ],
+  "graphql": [
+    "apollo",
+    "graphql api"
+  ],
+  "rest api": [
+    "restful",
+    "restful api",
+    "web apis"
+  ],
+  "grpc": [
+    "protobuf"
+  ],
+  "postgresql": [
+    "postgres",
+    "pgsql"
+  ],
+  "mysql": [
+    "my-sql",
+    "mariadb"
+  ],
+  "mongodb": [
+    "mongo",
+    "documentdb"
+  ],
+  "redis": [
+    "redis cache"
+  ],
+  "sqlite": [
+    "sqlite3"
+  ],
+  "cassandra": [
+    "apache cassandra"
+  ],
+  "elasticsearch": [
+    "elastic search",
+    "elk",
+    "opensearch"
+  ],
+  "dynamodb": [
+    "aws dynamodb"
+  ],
+  "snowflake": [
+    "snowflake data warehouse"
+  ],
+  "bigquery": [
+    "google bigquery"
+  ],
+  "clickhouse": [
+    "clickhouse db"
+  ],
+  "machine learning": [
+    "ml",
+    "machine-learning",
+    "supervised learning",
+    "unsupervised learning"
+  ],
+  "deep learning": [
+    "dl",
+    "deep-learning",
+    "neural networks",
+    "ann",
+    "cnn",
+    "rnn"
+  ],
+  "nlp": [
+    "natural language processing",
+    "computational linguistics",
+    "text mining"
+  ],
+  "computer vision": [
+    "cv",
+    "image processing",
+    "object detection"
+  ],
+  "transformers": [
+    "huggingface",
+    "bert",
+    "gpt",
+    "t5",
+    "attention mechanism"
+  ],
+  "pytorch": [
+    "torch"
+  ],
+  "tensorflow": [
+    "tf",
+    "keras"
+  ],
+  "scikit-learn": [
+    "sklearn"
+  ],
+  "xgboost": [
+    "xgb",
+    "extreme gradient boosting"
+  ],
+  "lightgbm": [
+    "lgbm"
+  ],
+  "catboost": [
+    "catboost ml"
+  ],
+  "pandas": [
+    "pandas dataframe"
+  ],
+  "numpy": [
+    "numerical python"
+  ],
+  "scipy": [
+    "scientific python"
+  ],
+  "statsmodels": [
+    "statistical models"
+  ],
+  "econometrics": [
+    "econometric modeling",
+    "ols",
+    "panel data",
+    "time series analysis"
+  ],
+  "matplotlib": [
+    "pyplot"
+  ],
+  "seaborn": [
+    "statistical visualization"
+  ],
+  "plotly": [
+    "plotly dash",
+    "dashboards"
+  ],
+  "opencv": [
+    "cv2"
+  ],
+  "langchain": [
+    "langchain framework",
+    "rag",
+    "llm agents"
+  ],
+  "docker": [
+    "containerization",
+    "dockerfile",
+    "docker-compose"
+  ],
+  "kubernetes": [
+    "k8s",
+    "kubectl"
+  ],
+  "aws": [
+    "amazon web services",
+    "ec2",
+    "s3",
+    "lambda",
+    "cloudformation"
+  ],
+  "gcp": [
+    "google cloud platform",
+    "google cloud"
+  ],
+  "azure": [
+    "microsoft azure",
+    "azure devops"
+  ],
+  "terraform": [
+    "iac",
+    "infrastructure as code"
+  ],
+  "ansible": [
+    "configuration management"
+  ],
+  "jenkins": [
+    "jenkins ci"
+  ],
+  "git": [
+    "version control",
+    "github",
+    "gitlab"
+  ],
+  "github actions": [
+    "gh actions",
+    "ci/cd workflows"
+  ],
+  "linux": [
+    "unix",
+    "ubuntu",
+    "centos",
+    "debian"
+  ],
+  "spark": [
+    "pyspark",
+    "apache spark"
+  ],
+  "hadoop": [
+    "apache hadoop",
+    "hdfs",
+    "mapreduce"
+  ],
+  "kafka": [
+    "apache kafka",
+    "event streaming"
+  ],
+  "airflow": [
+    "apache airflow",
+    "dag orchestration"
+  ],
+  "dbt": [
+    "data build tool"
+  ],
+  "power bi": [
+    "powerbi",
+    "dax"
+  ],
+  "tableau": [
+    "tableau desktop",
+    "tableau prep"
+  ],
+  "excel": [
+    "advanced excel",
+    "vba",
+    "macros",
+    "pivot tables"
+  ],
+  "eda": [
+    "exploratory data analysis"
+  ],
+  "business intelligence": [
+    "bi reporting",
+    "data warehousing"
+  ],
+  "autocad": [
+    "cad",
+    "computer aided design",
+    "2d cad"
+  ],
+  "civil 3d": [
+    "autodesk civil 3d"
+  ],
+  "staad pro": [
+    "staad.pro",
+    "structural design"
+  ],
+  "revit": [
+    "bim",
+    "autodesk revit"
+  ],
+  "solidworks": [
+    "3d cad solidworks"
+  ],
+  "ansys": [
+    "finite element analysis",
+    "fea"
+  ],
+  "matlab": [
+    "matrix laboratory",
+    "simulink"
+  ],
+  "embedded systems": [
+    "microcontrollers",
+    "arduino",
+    "raspberry pi",
+    "stm32"
+  ],
+  "iot": [
+    "internet of things",
+    "mqtt",
+    "esp32"
+  ],
+  "selenium": [
+    "selenium webdriver",
+    "browser automation"
+  ],
+  "cypress": [
+    "cypress e2e"
+  ],
+  "playwright": [
+    "playwright testing"
+  ],
+  "pytest": [
+    "python testing"
+  ],
+  "jest": [
+    "javascript testing"
+  ],
+  "unit testing": [
+    "tdd",
+    "test driven development"
+  ],
+  "cybersecurity": [
+    "information security",
+    "infosec",
+    "penetration testing"
+  ],
+  "cryptography": [
+    "encryption",
+    "pki",
+    "ssl/tls"
+  ],
+  "figma": [
+    "ui design",
+    "ux design",
+    "wireframing",
+    "prototyping"
+  ],
+  "jira": [
+    "agile",
+    "scrum",
+    "kanban",
+    "sprint planning"
+  ],
+  "solidity": [
+    "solidity"
+  ],
+  "web3": [
+    "web3"
+  ],
+  "blockchain": [
+    "blockchain"
+  ],
+  "ethereum": [
+    "ethereum"
+  ],
+  "smart contracts": [
+    "smart contracts"
+  ],
+  "hardhat": [
+    "hardhat"
+  ],
+  "truffle": [
+    "truffle"
+  ],
+  "metamask": [
+    "metamask"
+  ],
+  "ipfs": [
+    "ipfs"
+  ],
+  "hyperledger": [
+    "hyperledger"
+  ],
+  "elixir": [
+    "elixir"
+  ],
+  "phoenix": [
+    "phoenix"
+  ],
+  "clojure": [
+    "clojure"
+  ],
+  "haskell": [
+    "haskell"
+  ],
+  "erlang": [
+    "erlang"
+  ],
+  "perl": [
+    "perl"
+  ],
+  "lua": [
+    "lua"
+  ],
+  "zig": [
+    "zig"
+  ],
+  "ocaml": [
+    "ocaml"
+  ],
+  "fortran": [
+    "fortran"
+  ],
+  "cobol": [
+    "cobol"
+  ],
+  "assembly": [
+    "assembly"
+  ],
+  "verilog": [
+    "verilog"
+  ],
+  "vhdl": [
+    "vhdl"
+  ],
+  "fpga": [
+    "fpga"
+  ],
+  "microservices": [
+    "microservices"
+  ],
+  "monorepo": [
+    "monorepo"
+  ],
+  "websockets": [
+    "websockets"
+  ],
+  "socket.io": [
+    "socket.io"
+  ],
+  "webrtc": [
+    "webrtc"
+  ],
+  "pwa": [
+    "pwa"
+  ],
+  "service workers": [
+    "service workers"
+  ],
+  "redux": [
+    "redux"
+  ],
+  "mobx": [
+    "mobx"
+  ],
+  "zustand": [
+    "zustand"
+  ],
+  "recoil": [
+    "recoil"
+  ],
+  "rxjs": [
+    "rxjs"
+  ],
+  "jquery": [
+    "jquery"
+  ],
+  "backbone": [
+    "backbone"
+  ],
+  "ember": [
+    "ember"
+  ],
+  "ionic": [
+    "ionic"
+  ],
+  "cordova": [
+    "cordova"
+  ],
+  "electron": [
+    "electron"
+  ],
+  "tauri": [
+    "tauri"
+  ],
+  "react native": [
+    "react native"
+  ],
+  "flutter": [
+    "flutter"
+  ],
+  "xamarin": [
+    "xamarin"
+  ],
+  "expo": [
+    "expo"
+  ],
+  "uwsgi": [
+    "uwsgi"
+  ],
+  "gunicorn": [
+    "gunicorn"
+  ],
+  "nginx": [
+    "nginx"
+  ],
+  "apache httpd": [
+    "apache httpd"
+  ],
+  "caddy": [
+    "caddy"
+  ],
+  "traefik": [
+    "traefik"
+  ],
+  "envoy": [
+    "envoy"
+  ],
+  "istio": [
+    "istio"
+  ],
+  "service mesh": [
+    "service mesh"
+  ],
+  "consul": [
+    "consul"
+  ],
+  "vault": [
+    "vault"
+  ],
+  "nomad": [
+    "nomad"
+  ],
+  "puppet": [
+    "puppet"
+  ],
+  "chef": [
+    "chef"
+  ],
+  "vagrant": [
+    "vagrant"
+  ],
+  "packer": [
+    "packer"
+  ],
+  "helm": [
+    "helm"
+  ],
+  "argocd": [
+    "argocd"
+  ],
+  "flux": [
+    "flux"
+  ],
+  "gitlab ci": [
+    "gitlab ci"
+  ],
+  "bitbucket pipelines": [
+    "bitbucket pipelines"
+  ],
+  "circleci": [
+    "circleci"
+  ],
+  "travis ci": [
+    "travis ci"
+  ],
+  "drone": [
+    "drone"
+  ],
+  "prometheus": [
+    "prometheus"
+  ],
+  "grafana": [
+    "grafana"
+  ],
+  "datadog": [
+    "datadog"
+  ],
+  "new relic": [
+    "new relic"
+  ],
+  "dynatrace": [
+    "dynatrace"
+  ],
+  "splunk": [
+    "splunk"
+  ],
+  "logstash": [
+    "logstash"
+  ],
+  "kibana": [
+    "kibana"
+  ],
+  "fluentd": [
+    "fluentd"
+  ],
+  "jaeger": [
+    "jaeger"
+  ],
+  "opentelemetry": [
+    "opentelemetry"
+  ],
+  "sentry": [
+    "sentry"
+  ],
+  "sonarqube": [
+    "sonarqube"
+  ],
+  "prisma": [
+    "prisma"
+  ],
+  "sequelize": [
+    "sequelize"
+  ],
+  "typeorm": [
+    "typeorm"
+  ],
+  "sqlalchemy": [
+    "sqlalchemy"
+  ],
+  "hibernate": [
+    "hibernate"
+  ],
+  "dapper": [
+    "dapper"
+  ],
+  "entity framework": [
+    "entity framework"
+  ],
+  "knex": [
+    "knex"
+  ],
+  "alembic": [
+    "alembic"
+  ],
+  "flyway": [
+    "flyway"
+  ],
+  "liquibase": [
+    "liquibase"
+  ],
+  "marshmallow": [
+    "marshmallow"
+  ],
+  "pydantic": [
+    "pydantic"
+  ],
+  "zod": [
+    "zod"
+  ],
+  "yup": [
+    "yup"
+  ],
+  "joi": [
+    "joi"
+  ],
+  "oauth": [
+    "oauth"
+  ],
+  "jwt": [
+    "jwt"
+  ],
+  "saml": [
+    "saml"
+  ],
+  "openid connect": [
+    "openid connect"
+  ],
+  "keycloak": [
+    "keycloak"
+  ],
+  "auth0": [
+    "auth0"
+  ],
+  "firebase": [
+    "firebase"
+  ],
+  "supabase": [
+    "supabase"
+  ],
+  "appwrite": [
+    "appwrite"
+  ],
+  "amplify": [
+    "amplify"
+  ],
+  "cloudflare": [
+    "cloudflare"
+  ],
+  "fastly": [
+    "fastly"
+  ],
+  "akamai": [
+    "akamai"
+  ],
+  "cloudfront": [
+    "cloudfront"
+  ],
+  "route53": [
+    "route53"
+  ],
+  "vpc": [
+    "vpc"
+  ],
+  "subnet": [
+    "subnet"
+  ],
+  "load balancer": [
+    "load balancer"
+  ],
+  "sqs": [
+    "sqs"
+  ],
+  "sns": [
+    "sns"
+  ],
+  "kinesis": [
+    "kinesis"
+  ],
+  "eventbridge": [
+    "eventbridge"
+  ],
+  "step functions": [
+    "step functions"
+  ],
+  "glue": [
+    "glue"
+  ],
+  "emr": [
+    "emr"
+  ],
+  "redshift": [
+    "redshift"
+  ],
+  "athena": [
+    "athena"
+  ],
+  "sagemaker": [
+    "sagemaker"
+  ],
+  "vertex ai": [
+    "vertex ai"
+  ],
+  "azure ml": [
+    "azure ml"
+  ],
+  "databricks": [
+    "databricks"
+  ],
+  "delta lake": [
+    "delta lake"
+  ],
+  "iceberg": [
+    "iceberg"
+  ],
+  "hudi": [
+    "hudi"
+  ],
+  "trino": [
+    "trino"
+  ],
+  "presto": [
+    "presto"
+  ],
+  "beam": [
+    "beam"
+  ],
+  "storm": [
+    "storm"
+  ],
+  "nifi": [
+    "nifi"
+  ],
+  "vector database": [
+    "vector database"
+  ],
+  "pinecone": [
+    "pinecone"
+  ],
+  "weaviate": [
+    "weaviate"
+  ],
+  "qdrant": [
+    "qdrant"
+  ],
+  "chromadb": [
+    "chromadb"
+  ],
+  "milvus": [
+    "milvus"
+  ],
+  "faiss": [
+    "faiss"
+  ],
+  "spacy": [
+    "spacy"
+  ],
+  "nltk": [
+    "nltk"
+  ],
+  "gensim": [
+    "gensim"
+  ],
+  "stanza": [
+    "stanza"
+  ],
+  "corenlp": [
+    "corenlp"
+  ],
+  "fasttext": [
+    "fasttext"
+  ],
+  "word2vec": [
+    "word2vec"
+  ],
+  "llm evaluation": [
+    "llm evaluation"
+  ],
+  "prompt engineering": [
+    "prompt engineering"
+  ],
+  "fine-tuning": [
+    "fine-tuning"
+  ],
+  "lora": [
+    "lora"
+  ],
+  "qlora": [
+    "qlora"
+  ],
+  "peft": [
+    "peft"
+  ],
+  "rlhf": [
+    "rlhf"
+  ],
+  "whisper": [
+    "whisper"
+  ],
+  "stable diffusion": [
+    "stable diffusion"
+  ],
+  "midjourney": [
+    "midjourney"
+  ],
+  "dall-e": [
+    "dall-e"
+  ],
+  "yolo": [
+    "yolo"
+  ],
+  "retinanet": [
+    "retinanet"
+  ],
+  "faster r-cnn": [
+    "faster r-cnn"
+  ],
+  "detectron2": [
+    "detectron2"
+  ],
+  "mediapipe": [
+    "mediapipe"
+  ],
+  "albumentations": [
+    "albumentations"
+  ],
+  "scikit-image": [
+    "scikit-image"
+  ],
+  "pillow": [
+    "pillow"
+  ],
+  "librosa": [
+    "librosa"
+  ],
+  "torchaudio": [
+    "torchaudio"
+  ],
+  "torchvision": [
+    "torchvision"
+  ],
+  "optuna": [
+    "optuna"
+  ],
+  "hyperopt": [
+    "hyperopt"
+  ],
+  "ray tune": [
+    "ray tune"
+  ],
+  "wandb": [
+    "wandb"
+  ],
+  "mlflow": [
+    "mlflow"
+  ],
+  "dvc": [
+    "dvc"
+  ],
+  "clearml": [
+    "clearml"
+  ],
+  "neptune": [
+    "neptune"
+  ],
+  "kubeflow": [
+    "kubeflow"
+  ],
+  "seldon": [
+    "seldon"
+  ],
+  "triton": [
+    "triton"
+  ],
+  "onnx": [
+    "onnx"
+  ],
+  "openvino": [
+    "openvino"
+  ],
+  "tensorrt": [
+    "tensorrt"
+  ],
+  "coreml": [
+    "coreml"
+  ],
+  "tflite": [
+    "tflite"
+  ],
+  "cuda": [
+    "cuda"
+  ],
+  "cudnn": [
+    "cudnn"
+  ],
+  "opencl": [
+    "opencl"
+  ],
+  "mpi": [
+    "mpi"
+  ],
+  "openmp": [
+    "openmp"
+  ],
+  "multithreading": [
+    "multithreading"
+  ],
+  "concurrency": [
+    "concurrency"
+  ],
+  "asyncio": [
+    "asyncio"
+  ],
+  "multiprocessing": [
+    "multiprocessing"
+  ],
+  "profiling": [
+    "profiling"
+  ],
+  "memory leak analysis": [
+    "memory leak analysis"
+  ],
+  "clean code": [
+    "clean code"
+  ],
+  "design patterns": [
+    "design patterns"
+  ],
+  "refactoring": [
+    "refactoring"
+  ],
+  "domain driven design": [
+    "domain driven design"
+  ],
+  "solid principles": [
+    "solid principles"
+  ],
+  "event driven architecture": [
+    "event driven architecture"
+  ],
+  "cqrs": [
+    "cqrs"
+  ],
+  "graphql schema": [
+    "graphql schema"
+  ],
+  "api gateway": [
+    "api gateway"
+  ],
+  "grpc services": [
+    "grpc services"
+  ],
+  "rate limiting": [
+    "rate limiting"
+  ],
+  "caching strategies": [
+    "caching strategies"
+  ],
+  "distributed systems": [
+    "distributed systems"
+  ],
+  "cap theorem": [
+    "cap theorem"
+  ],
+  "acid transactions": [
+    "acid transactions"
+  ],
+  "database indexing": [
+    "database indexing"
+  ],
+  "query optimization": [
+    "query optimization"
+  ],
+  "sharding": [
+    "sharding"
+  ],
+  "replication": [
+    "replication"
+  ],
+  "connection pooling": [
+    "connection pooling"
+  ],
+  "failover": [
+    "failover"
+  ]
+}

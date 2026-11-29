@@ -13,7 +13,7 @@
 </p>
 
 > **Most job boards make you search. JobSearchy searches for you.**  
-> Upload your resume once &rarr; scrapes verified jobs across 9 platforms &rarr; AI scores every job 0–100 with skill coverage against your resume &rarr; dispatches instant WhatsApp and HTML email digests.
+> Upload your resume once &rarr; scrapes verified jobs across 8 active platforms &rarr; AI scores every job 0–100 with skill coverage against your resume &rarr; dispatches instant WhatsApp and HTML email digests.
 
 **🌐 Production Deployment:** [jobsearchy.onrender.com](https://jobsearchy.onrender.com)
 
@@ -25,8 +25,9 @@
 
 ## 🎯 Key Capabilities
 
-- **⚡ Multi-Engine Scraping (9 Portals in Parallel):**
-  Scrapes active listings across Internshala, LinkedIn, Wellfound, Unstop, Devfolio, HackerEarth, Naukri, verified Government portals (AICTE, ISRO, DRDO, IITs, NITI Aayog), and the official Prime Minister Internship Scheme (PMIS).
+- **⚡ Multi-Engine Scraping Fleet (8 Platforms in Parallel):**
+  Scrapes active listings across Internshala, LinkedIn, Unstop, Devfolio, HackerEarth, OpenJobs (Jobicy/Arbeitnow), verified Government portals (AICTE, ISRO, DRDO, IITs, NITI Aayog), and the official Prime Minister Internship Scheme (PMIS) — with inactive adapters for Naukri and Wellfound preserved.
+
 - **📅 Real-Time Search Range Slider & Days Filter:**
   Adjust search window seamlessly (`Today`, `3d`, `7d`, `15d`, `30d`) from the drawer slider or top filter pills. Only listings within your requested range are displayed and emailed.
 - **🏛️ 100% Verified Government Opportunities:**
@@ -93,7 +94,7 @@ Resume (PDF/DOCX) or ⚡ Demo Profile
 [Resume Parser] ───► profile.json (Skills, Education, Experience)
          │
          ▼
-[Parallel Scraping Engine] ───► 9 sources (LinkedIn, Internshala, PMIS, Unstop, etc.)
+[Parallel Scraping Engine] ───► 8 active platforms (LinkedIn, Internshala, PMIS, Unstop, Devfolio, HackerEarth, OpenJobs, Govt)
          │                      (Filtered by active Search Range: Today / 7d / 30d)
          ▼
 [Strict Classification & Anti-Spam] ───► Discards spam, validates real govt entities
@@ -162,10 +163,13 @@ docker run -p 5000:5000 --env-file searchy.env jobsearchy
 
 ## 🧪 Testing
 
-JobSearchy comes with a comprehensive automated test suite covering all endpoints, parsers, scrapers, and AI matching:
+JobSearchy comes with a comprehensive automated test suite (135+ tests) covering security, endpoints, parsers, scrapers, and AI matching:
 
 ```bash
-# Run full unit test discover
+# Run pytest suite (excluding live network scrapers)
+pytest -m "not network"
+
+# Or run unittest discover
 python -m unittest discover tests -v
 ```
 

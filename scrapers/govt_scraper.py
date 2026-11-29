@@ -161,7 +161,7 @@ def _parse_internshala_cards(html: str, source: str) -> list[dict]:
 
             desc_el = card.select_one(".about_job .text") or card.select_one(".about_job")
             snippet = desc_el.get_text(separator=" ", strip=True)[:400] if desc_el else ""
-            description = f"{title} at {company}. {snippet} Location: {location}. Stipend: {stipend}."
+            description = snippet.strip()
 
             skill_els = card.select(".round_tabs") or card.select(".skill-tag")
             tags = [el.get_text(strip=True).lower() for el in skill_els if el.get_text(strip=True)]
@@ -355,7 +355,7 @@ def _scrape_linkedin_govt(session) -> list[dict]:
                         "stipend":     None,
                         "url":         url,
                         "tags":        ["government", "india", search["keywords"].split()[0].lower()],
-                        "description": f"{title_el.get_text(strip=True)} government role. {search['keywords']}.",
+                        "description": "",
                         "scraped_at":  datetime.now().isoformat(),
                     })
                 except Exception as e:
