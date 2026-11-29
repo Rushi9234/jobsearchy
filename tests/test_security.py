@@ -333,6 +333,19 @@ def test_t2_preview_returns_404(test_client):
     res = test_client.get("/preview_x.html")
     assert res.status_code == 404
 
+def test_security_headers_attached(test_client):
+    res = test_client.get("/healthz")
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("X-Frame-Options") == "DENY"
+    assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+
+def test_cdn_scripts_have_sri_and_crossorigin():
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    for lib in ("react.production.min.js", "react-dom.production.min.js", "babel.min.js"):
+        assert lib in html
+    assert html.count('integrity="sha384-') >= 3
+    assert html.count('crossorigin="anonymous"') >= 3
+
 
 if __name__ == "__main__":
     unittest.main()
