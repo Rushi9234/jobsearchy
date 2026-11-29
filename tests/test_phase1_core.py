@@ -1123,6 +1123,13 @@ class TestPhase1Core(unittest.TestCase):
         raw_fetches = re.findall(r"\bfetch\s*\(", html)
         self.assertEqual(len(raw_fetches), 1, f"Expected only apiFetch to call fetch(), found {len(raw_fetches)}")
 
+    def test_mobile_responsive_and_tap_targets_f7b(self):
+        """F7(b): Verify mobile responsive rules (@media max-width: 768px) and 44px tap targets."""
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("@media (max-width: 768px)", html)
+        self.assertIn("min-height: 44px;", html)
+        self.assertIn("overflow-x: hidden;", html)
+
 
 if __name__ == "__main__":
     unittest.main()

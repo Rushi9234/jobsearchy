@@ -900,6 +900,26 @@ select.inp{cursor:pointer;appearance:none;background-image:url("data:image/svg+x
     bottom: 78px;
   }
 }
+
+@media (max-width: 768px) {
+  html, body { overflow-x: hidden; }
+  .nav { padding: 0 12px; gap: 8px; }
+  .hero { padding: 80px 16px 40px; }
+  .hero-inner { grid-template-columns: 1fr; gap: 32px; }
+  .hero-h { font-size: 34px; }
+  .hero-vis { height: 340px; }
+  .app { flex-direction: column; height: auto; min-height: 100vh; }
+  .sb { width: 100%; border-right: none; border-bottom: 1px solid var(--g200); flex-direction: row; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+  .sb-lbl, .sb-footer { display: none; }
+  .rp { width: 100%; border-left: none; border-top: 1px solid var(--g200); padding: 14px 16px; }
+  .pg { padding: 16px; }
+  .sg { grid-template-columns: repeat(2, 1fr); }
+  .cg { grid-template-columns: 1fr; }
+  .joby-panel, .joby-panel.expanded { width: calc(100vw - 32px); max-width: calc(100vw - 32px); }
+  .btn, .btn-ap, .btn-sv, .cat-tab, .chip, .nl, .run-btn, .theme-pill, .joby-chip, .joby-icon-btn {
+    min-height: 44px;
+  }
+}
 </style>
 </head>
 <body>
