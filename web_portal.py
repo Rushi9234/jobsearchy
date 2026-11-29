@@ -282,8 +282,8 @@ def _rescore_all_jobs(profile: dict, user_id: int = None):
         return rescored_count
 
     except Exception as e:
-        print(f"[Upload] Rescore error: {e}")
-        _set_user_rescore_status(uid, {"running": False, "done": 0, "total": 0, "message": f"Error: {e}"})
+        logger.exception("[Upload] Rescore error: %s", e)
+        _set_user_rescore_status(uid, {"running": False, "done": 0, "total": 0, "message": "Error: rescore failed"})
         return 0
 
 
@@ -354,7 +354,8 @@ def upload_resume():
     elif ext == "docx" and header != b"PK\x03\x04":
         return jsonify({"ok": False, "error": "not a valid DOCX"}), 400
 
-    filename = secure_filename(file.filename)
+    import uuid as _uuid
+    filename = f"{_uuid.uuid4().hex}.{ext}"
     filepath = os.path.join(UPLOAD_FOLDER, filename)
     file.save(filepath)
 
@@ -387,15 +388,16 @@ def upload_resume():
         })
     except ValueError as ve:
         logger.warning(f"[upload-resume] Validation rejected: {ve}")
+        return jsonify({"error": str(ve), "code": "INVALID_RESUME"}), 400
+    except Exception:
+        logger.exception("[upload-resume] failed")
+        return jsonify({"error": "Failed to parse resume"}), 500
+    finally:
         try:
             if os.path.exists(filepath):
                 os.remove(filepath)
         except Exception:
             pass
-        return jsonify({"error": str(ve), "code": "INVALID_RESUME"}), 400
-    except Exception as e:
-        logger.exception("[upload-resume] failed")
-        return jsonify({"error": f"Failed to parse resume: {str(e)}"}), 500
 
 
 @app.route("/api/rescore-status", methods=["GET"])
@@ -692,10 +694,9 @@ def run_pipeline_thread(days=7):
             "scraper_results": scraper_results,
             "keywords_used":   keywords,
         }
-    except Exception as e:
-        import traceback
-        pipeline_status = {"run_id": run_id, "running": False, "message": f"Error: {str(e)}", "progress": 0}
-        print(traceback.format_exc())
+    except Exception:
+        logger.exception("[Pipeline] run failed")
+        pipeline_status = {"run_id": run_id, "running": False, "message": "Error: pipeline failed", "progress": 0}
 
 
 
@@ -1662,8 +1663,9 @@ def track_interaction():
                 (int(job_id), action, time.time()),
             )
         return jsonify({"success": True})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("[track-interaction] failed")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 @app.route("/api/interaction-stats", methods=["GET"])
@@ -1673,8 +1675,9 @@ def interaction_stats():
         with get_conn() as conn:
             rows = conn.execute("SELECT action, COUNT(*) FROM user_interactions GROUP BY action").fetchall()
             return jsonify({row[0]: row[1] for row in rows})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("[interaction-stats] failed")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 # ── In-App Scheduled Automation (4x Daily Pipeline for Production) ────────────

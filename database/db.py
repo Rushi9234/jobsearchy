@@ -11,7 +11,7 @@ import logging
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Generator, Any
+from typing import Optional, Generator, Any, Union
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "searchy.db"
 DB_PATH = Path(os.environ.get("SEARCHY_DB", str(DEFAULT_DB_PATH)))

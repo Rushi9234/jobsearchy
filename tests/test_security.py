@@ -367,6 +367,38 @@ def test_tracker_sanitizes_javascript_url(test_client, auth_env):
     assert created["url"] == ""
     test_client.delete(f"/api/tracker/{entry_id}", headers={"X-Admin-Token": auth_env})
 
+def test_db_union_type_hints_and_upload_cleanup_no_error_leak(test_client, auth_env, monkeypatch):
+    import io
+    import typing
+    import database.db as db_mod
+    import web_portal
+
+    hints_job = typing.get_type_hints(db_mod.get_job_by_id)
+    hints_unhide = typing.get_type_hints(db_mod.unhide_job)
+    assert "job_id_or_pk" in hints_job and "job_id_or_pk" in hints_unhide
+
+    upload_dir = ROOT / "uploads"
+    before_files = set(p.name for p in upload_dir.glob("*")) if upload_dir.exists() else set()
+
+    # Force an internal RuntimeError during parse to verify finally cleanup + no str(e) leak
+    def _boom(_path):
+        raise RuntimeError("secret_internal_db_path_leak")
+
+    monkeypatch.setattr(web_portal, "parse_resume_hybrid", _boom)
+    res = test_client.post(
+        "/api/upload-resume",
+        data={"resume": (io.BytesIO(b"%PDF-1.4\n%fake"), "my_resume.pdf")},
+        content_type="multipart/form-data",
+        headers={"X-Admin-Token": auth_env},
+    )
+    assert res.status_code == 500
+    body = res.get_json()
+    assert body["error"] == "Failed to parse resume"
+    assert "secret_internal_db_path_leak" not in str(body)
+
+    after_files = set(p.name for p in upload_dir.glob("*")) if upload_dir.exists() else set()
+    assert after_files == before_files
+
 
 if __name__ == "__main__":
     unittest.main()
