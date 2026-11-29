@@ -144,7 +144,13 @@ def _call_gemini(text: str, api_key: str) -> Optional[Dict[str, Any]]:
         from google import genai
         from google.genai import types as genai_types
 
-        client = genai.Client(api_key=api_key.strip())
+        try:
+            client = genai.Client(
+                api_key=api_key.strip(),
+                http_options=genai_types.HttpOptions(timeout=6000),
+            )
+        except TypeError:
+            client = genai.Client(api_key=api_key.strip())
         prompt = RESUME_EXTRACTION_PROMPT.format(resume_text=text[:12000])
 
         for model in GEMINI_MODELS:
@@ -226,20 +232,23 @@ def parse_resume_hybrid(file_path: str) -> dict:
 
     # Step 6: Format and augment LLM result with skill confidence weighting
     raw_name = parsed_llm.get("name") or "Candidate"
-    clean_name = sanitize_candidate_name(raw_name, parsed_llm.get("email"))
+    email_val = parsed_llm.get("email") if isinstance(parsed_llm.get("email"), str) else ""
+    clean_name = sanitize_candidate_name(str(raw_name), email_val)
     logger.info(f"[ResumeParser] Successfully parsed resume for candidate: {clean_name}")
 
     skills_raw = parsed_llm.get("skills", [])
     if isinstance(skills_raw, dict):
-        skills_flat = [s.lower().strip() for s in (skills_raw.get("technical", []) + skills_raw.get("soft", []))]
+        tech_list = skills_raw.get("technical") if isinstance(skills_raw.get("technical"), list) else []
+        soft_list = skills_raw.get("soft") if isinstance(skills_raw.get("soft"), list) else []
+        skills_flat = [str(s).lower().strip() for s in (tech_list + soft_list) if s is not None and str(s).strip()]
     elif isinstance(skills_raw, list):
-        skills_flat = [str(s).lower().strip() for s in skills_raw if str(s).strip()]
+        skills_flat = [str(s).lower().strip() for s in skills_raw if s is not None and str(s).strip()]
     else:
         skills_flat = []
 
-    projects = parsed_llm.get("projects", []) or []
-    experience = parsed_llm.get("experience", []) or []
-    certifications = parsed_llm.get("certifications", []) or []
+    projects = [x for x in (parsed_llm.get("projects") or []) if isinstance(x, dict)]
+    experience = [x for x in (parsed_llm.get("experience") or []) if isinstance(x, dict)]
+    certifications = [x for x in (parsed_llm.get("certifications") or []) if isinstance(x, dict)]
 
     # Calculate weighted skill confidences
     weighted = build_weighted_skills(skills_flat, projects, experience, certifications)
@@ -248,7 +257,7 @@ def parse_resume_hybrid(file_path: str) -> dict:
     domain = domain_data["domain_key"]
 
     return {
-        "source_file":     str(Path(file_path).resolve()),
+        "source_file":     Path(file_path).name,
         "parsed_at":       datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "parser_engine":   "llm_hybrid",
         "name":            clean_name,

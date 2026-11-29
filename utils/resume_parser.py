@@ -131,17 +131,29 @@ def extract_text_from_pdf(path: str) -> str:
 def extract_text_from_docx(path: str) -> str:
     if not DOCX_AVAILABLE:
         raise ImportError("Install python-docx: pip install python-docx")
-    doc = DocxDocument(path)
-    parts = []
-    for para in doc.paragraphs:
-        if para.text.strip():
-            parts.append(para.text)
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                if cell.text.strip():
-                    parts.append(cell.text.strip())
-    return "\n".join(parts)
+    import zipfile
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > 1000:
+                raise ValueError("DOCX archive has too many entries")
+            if sum(i.file_size for i in infos) > 50 * 1024 * 1024:
+                raise ValueError("DOCX uncompressed content exceeds 50MB limit")
+        doc = DocxDocument(path)
+        parts = []
+        for para in doc.paragraphs:
+            if para.text.strip():
+                parts.append(para.text)
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    if cell.text.strip():
+                        parts.append(cell.text.strip())
+        return "\n".join(parts)
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError(f"Could not read DOCX (file may be corrupted or not a valid DOCX): {e}")
 
 
 def extract_text_from_doc(path: str) -> str:
@@ -431,20 +443,20 @@ def extract_links(text: str) -> dict:
 
 # ── Skill inference (v2 KEY FEATURE) ─────────────────────────────────────────
 
+def _skill_match(skill: str, lower_text: str) -> bool:
+    return bool(re.search(r"(?<!\w)" + re.escape(skill) + r"(?!\w)", lower_text))
+
+
 def _find_skills_in_text(text: str) -> set:
     """Find every known tech skill in arbitrary text. Returns set of lowercase skill names."""
     lower = text.lower()
-    found = set()
-    for skill in TECH_SKILLS:
-        if re.search(r"\b" + re.escape(skill) + r"\b", lower):
-            found.add(skill)
-    return found
+    return {skill for skill in TECH_SKILLS if _skill_match(skill, lower)}
 
 
 def extract_skills(text: str) -> dict:
     lower = text.lower()
-    tech = sorted({s for s in TECH_SKILLS if re.search(r"\b" + re.escape(s) + r"\b", lower)})
-    soft = sorted({s for s in SOFT_SKILLS if re.search(r"\b" + re.escape(s) + r"\b", lower)})
+    tech = sorted({s for s in TECH_SKILLS if _skill_match(s, lower)})
+    soft = sorted({s for s in SOFT_SKILLS if _skill_match(s, lower)})
     return {"technical": tech, "soft": soft}
 
 
@@ -736,16 +748,22 @@ def build_weighted_skills(explicit_skills: list, projects: list,
     for s in explicit_skills:
         add(s, 1.0, "explicit")
     for exp in experience or []:
+        if not isinstance(exp, dict):
+            continue
         label = f"experience:{exp.get('company','') or exp.get('role','') or 'work'}"[:60]
-        for s in exp.get("inferred_skills", []):
+        for s in exp.get("inferred_skills", []) or []:
             add(s, 0.90, label)
     for proj in projects or []:
-        label = f"project:{proj.get('title', '')[:40]}"
-        for s in proj.get("inferred_skills", []):
+        if not isinstance(proj, dict):
+            continue
+        label = f"project:{str(proj.get('title', ''))[:40]}"
+        for s in proj.get("inferred_skills", []) or []:
             add(s, 0.80, label)
     for cert in certifications or []:
-        label = f"cert:{cert.get('name', '')[:40]}"
-        for s in cert.get("inferred_skills", []):
+        if not isinstance(cert, dict):
+            continue
+        label = f"cert:{str(cert.get('name', ''))[:40]}"
+        for s in cert.get("inferred_skills", []) or []:
             add(s, 0.70, label)
 
     return {
@@ -758,7 +776,7 @@ def build_weighted_skills(explicit_skills: list, projects: list,
 # ── Main parse function ──────────────────────────────────────────────────────
 
 def parse_resume(file_path: str) -> dict:
-    print(f"[JobSearchy] Parsing resume: {file_path}")
+    print(f"[JobSearchy] Parsing resume: {Path(file_path).name}")
     raw_text = extract_text(file_path)
 
     # 1. Gatekeeper Validation
@@ -791,7 +809,7 @@ def parse_resume(file_path: str) -> dict:
     domain = domain_data["domain_key"]
 
     return {
-        "source_file":     str(Path(file_path).resolve()),
+        "source_file":     Path(file_path).name,
         "parsed_at":       datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "name":            name,
         "email":           email,

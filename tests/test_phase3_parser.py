@@ -113,6 +113,32 @@ Bachelor of Engineering (Computer Science)
             self.assertIn("college", p)
             self.assertEqual(p["name"], "Rushikesh Baban Kedar")
 
+    def test_punctuation_skills_corrupt_docx_and_malformed_llm_shapes_fix3(self):
+        import os
+        import tempfile
+        from utils.resume_parser import extract_skills, extract_text_from_docx, build_weighted_skills
+
+        skills = extract_skills("Built backend services in C++, C#, and .NET Core.")
+        for expected in ("c++", "c#", ".net"):
+            self.assertIn(expected, skills["technical"])
+
+        with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tf:
+            tf.write(b"not-a-valid-zip-docx")
+            bad_path = tf.name
+        try:
+            with self.assertRaises(ValueError):
+                extract_text_from_docx(bad_path)
+        finally:
+            os.unlink(bad_path)
+
+        weighted = build_weighted_skills(
+            ["python"],
+            projects=["not-a-dict"],
+            experience=[None],
+            certifications=[123],
+        )
+        self.assertEqual(weighted["all_skills"], ["python"])
+
 
 if __name__ == "__main__":
     unittest.main()
