@@ -125,8 +125,12 @@ class LibsqlCursorWrapper:
         cols = [col[0] for col in desc]
         return [LibsqlRow(cols, r) for r in rows]
 
-    def close(self):
-        return self._cursor.close()
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
 
     def __iter__(self):
         for row in self._cursor:
@@ -144,6 +148,16 @@ class LibsqlConnectionWrapper:
     @row_factory.setter
     def row_factory(self, val):
         pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            self.rollback()
+        else:
+            self.commit()
+        return False
 
     def cursor(self):
         return LibsqlCursorWrapper(self._conn.cursor())
@@ -186,7 +200,10 @@ def _connect(db_path: Optional[str] = None):
     if turso_url and not db_path:
         try:
             import libsql_experimental as libsql
-            raw_conn = libsql.connect(database=turso_url, auth_token=turso_token)
+            connect_kwargs = {}
+            if turso_token:
+                connect_kwargs["auth_token"] = turso_token
+            raw_conn = libsql.connect(database=turso_url, **connect_kwargs)
             conn = LibsqlConnectionWrapper(raw_conn)
             DB_BACKEND = "turso"
             return conn
