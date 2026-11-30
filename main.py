@@ -148,9 +148,18 @@ def run_pipeline(
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
+    enable_linkedin = os.getenv("ENABLE_LINKEDIN", "1").strip().lower() not in ("0", "false", "no")
+    enable_openjobs = os.getenv("ENABLE_OPENJOBS", "1").strip().lower() not in ("0", "false", "no")
+
     scraper_configs = [
         ("Internshala", scrape_internshala, active_keywords, "internship"),
-        ("LinkedIn",    scrape_linkedin,    active_keywords, "job"),
+    ]
+    if enable_linkedin:
+        scraper_configs.append(("LinkedIn", scrape_linkedin, active_keywords, "job"))
+    else:
+        logger.info("[Pipeline] LinkedIn scraper disabled via ENABLE_LINKEDIN=0")
+
+    scraper_configs.extend([
         ("Wellfound",   scrape_wellfound,   active_keywords, "job"),
         ("Unstop",      scrape_unstop,      active_keywords, "hackathon"),
         ("Devfolio",    scrape_devfolio,    active_keywords, "hackathon"),
@@ -158,8 +167,11 @@ def run_pipeline(
         ("Naukri",      scrape_naukri,      active_keywords, "job"),
         ("Govt",        lambda **kw: scrape_govt(), None, "internship"),
         ("PMIS",        lambda **kw: scrape_pmis(keywords=kw.get("keywords")), active_keywords, "internship"),
-        ("OpenJobs",    lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), active_keywords, "job"),
-    ]
+    ])
+    if enable_openjobs:
+        scraper_configs.append(("OpenJobs", lambda **kw: scrape_open_jobs(keywords=kw.get("keywords")), active_keywords, "job"))
+    else:
+        logger.info("[Pipeline] OpenJobs scraper disabled via ENABLE_OPENJOBS=0")
 
     all_raw_jobs = []
     executor = ThreadPoolExecutor(max_workers=7)

@@ -493,6 +493,25 @@ class TestPhase2Backend(unittest.TestCase):
             self.assertFalse(data2.get("ok"))
             self.assertEqual(data2.get("error"), "turso_configured_but_inactive")
 
+    def test_scraper_feature_flags_m7(self):
+        """M7: ENABLE_LINKEDIN=0 and ENABLE_OPENJOBS=0 exclude those scrapers from execution."""
+        from web_portal import run_pipeline_thread
+        import web_portal
+
+        executed_scrapers = []
+        def mock_run_scraper(name, fn, kw, jtype, days=7):
+            executed_scrapers.append(name)
+            return []
+
+        with patch.dict(os.environ, {"ENABLE_LINKEDIN": "0", "ENABLE_OPENJOBS": "0"}):
+            with patch.object(web_portal, "_run_scraper", side_effect=mock_run_scraper):
+                with patch("web_portal.get_all_user_profiles", return_value=[(1, {"skills": ["python"]})]):
+                    run_pipeline_thread(days=1)
+
+        self.assertNotIn("LinkedIn", executed_scrapers)
+        self.assertNotIn("OpenJobs", executed_scrapers)
+        self.assertIn("Internshala", executed_scrapers)
+
 
 if __name__ == "__main__":
     unittest.main()
