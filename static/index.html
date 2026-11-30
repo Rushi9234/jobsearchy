@@ -974,6 +974,11 @@ async function apiFetch(url, opts = {}) {
   } catch (err) {
     throw new Error('Could not reach server');
   }
+  if (opts && opts.responseType === 'blob' && res.ok) {
+    const blob = await res.blob();
+    const disposition = res.headers.get('content-disposition') || '';
+    return { blob, disposition };
+  }
   let data = null;
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
@@ -1000,6 +1005,7 @@ async function apiFetch(url, opts = {}) {
 
 const api = {
   get: (url, opts) => apiFetch(url, { ...opts, method: 'GET' }),
+  blob: (url, opts) => apiFetch(url, { ...opts, method: 'GET', responseType: 'blob' }),
   post: (url, d, opts) => apiFetch(url, {
     ...opts,
     method: 'POST',
@@ -2419,6 +2425,7 @@ function JobsTab({showToast,mode,pipeline}){
   const [barEmail,setBarEmail]=useState('');
   const [barSent,setBarSent]=useState(false);
   const [barSending,setBarSending]=useState(false);
+  const [pdfLoading,setPdfLoading]=useState(false);
   const [loading,setLoading]=useState(true);
   const [search,setSearch]=useState('');
   const [minScore,setMinScore]=useState(0);
@@ -2441,6 +2448,13 @@ function JobsTab({showToast,mode,pipeline}){
     window.addEventListener('days-changed',h);
     return()=>window.removeEventListener('days-changed',h);
   },[days]);
+
+  // Pre-fill email from profile
+  useEffect(()=>{
+    api.get('/api/profile').then(p=>{
+      if(p&&p.email&&!barEmail) setBarEmail(p.email);
+    }).catch(()=>{});
+  },[]);
 
   useEffect(()=>{loadJobs();},[mode,minScore,source,jobType,days]);
   useEffect(()=>{
@@ -2530,6 +2544,23 @@ function JobsTab({showToast,mode,pipeline}){
             Email me jobs
           </button>
           <button onClick={async()=>{try{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(safeUrl(r.url),'_blank','noopener,noreferrer');else showToast('No jobs yet!','error');}catch(e){showToast(e.message||'WhatsApp share failed','error');}}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
+          <button disabled={pdfLoading} onClick={async()=>{
+            setPdfLoading(true);
+            try{
+              const { blob, disposition } = await api.blob(`/api/export-digest-pdf?days=${days}`);
+              const url=URL.createObjectURL(blob);
+              const a=document.createElement('a');
+              a.href=url;
+              a.download=disposition.split('filename=')[1]||'JobSearchy_Digest.pdf';
+              document.body.appendChild(a);a.click();document.body.removeChild(a);
+              URL.revokeObjectURL(url);
+              showToast('PDF downloaded!','success');
+            }catch(e){showToast(e.message||'PDF download failed','error');}
+            finally{setPdfLoading(false);}
+          }} style={{background:'#dc2626',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:pdfLoading?'not-allowed':'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap',opacity:pdfLoading?0.7:1}}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="8 15 12 18 16 15"/></svg>
+            {pdfLoading?'Generating...':'Download PDF'}
+          </button>
         </div>
       </div>
 
@@ -3954,6 +3985,8 @@ function App(){
     onDone: (s) => {
       setShowFlashCards(false);
       setTab('top');
+      // Auto-fill popup email from profile
+      if(profile&&profile.email) setPopupEmail(profile.email);
       setTimeout(() => setShowEmailPopup(true), 1500);
       showToast(s.message || 'Pipeline finished!', 'success');
     }

@@ -1358,10 +1358,24 @@ def send_digest():
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
                      flatten_skills(profile_data.get("skills", []))
 
-        # S1: Never read recipient from request body. Send strictly to owner's env address.
+        # S1: If DIGEST_TO or MAIL_TO is configured in env, strictly prioritize the owner's configured address
+        # to prevent open relay abuse. Otherwise prefer user-confirmed email, then profile email.
         to_email = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
         if not to_email:
+            body_email = str(data.get("email", "")).strip()
+            if body_email and "@" in body_email:
+                to_email = body_email
+        if not to_email:
+            profile_email = str(profile_data.get("email", "")).strip()
+            if profile_email and "@" in profile_email:
+                to_email = profile_email
+
+        if not to_email or "@" not in to_email:
             return jsonify({"ok": False, "error": "DIGEST_TO not configured"}), 400
+
+        # Basic email format validation
+        if "\r" in to_email or "\n" in to_email or " " in to_email:
+            return jsonify({"ok": False, "error": "Invalid email address"}), 400
 
         result = send_daily_digest(
             jobs,
@@ -1386,6 +1400,69 @@ def send_digest():
     except Exception as e:
         logger.exception("[send-digest] failed: %s", e)
         return jsonify({"ok": False, "error": "send failed"}), 500
+
+
+# ── PDF Digest Export ─────────────────────────────────────────────────────────
+@app.route("/api/export-digest-pdf", methods=["GET"])
+def export_digest_pdf():
+    """Generate a professional PDF digest of top job matches."""
+    err = require_admin()
+    if err:
+        return err
+
+    try:
+        from utils.pdf_generator import generate_digest_pdf
+
+        days_param = request.args.get("days")
+        jobs = get_top_jobs(limit=100)
+
+        if days_param is not None:
+            try:
+                days_val = int(days_param)
+                cutoff = datetime.now() - timedelta(days=days_val)
+                fresh_jobs = []
+                for j in jobs:
+                    src = (j.get("source") or "").lower()
+                    if "portal" in src or "static" in src or "pmis" in src:
+                        fresh_jobs.append(j)
+                        continue
+                    try:
+                        s = str(j.get("scraped_at", "")).replace("Z", "")
+                        dt = datetime.fromisoformat(s)
+                        if dt >= cutoff:
+                            fresh_jobs.append(j)
+                    except Exception:
+                        fresh_jobs.append(j)
+                jobs = fresh_jobs[:50]
+            except ValueError:
+                pass
+        else:
+            jobs = jobs[:50]
+
+        profile_data = _get_active_profile()
+        user_name = profile_data.get("name", "there")
+        all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
+                     flatten_skills(profile_data.get("skills", []))
+
+        pdf_bytes = generate_digest_pdf(
+            jobs=jobs,
+            user_name=user_name,
+            all_skills=all_skills,
+        )
+
+        import io
+        first_name = user_name.split()[0] if user_name and user_name != "there" else "JobSearchy"
+        filename = f"JobSearchy_{first_name}_Digest.pdf"
+
+        return send_file(
+            io.BytesIO(pdf_bytes),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=filename,
+        )
+    except Exception as e:
+        logger.exception("[export-digest-pdf] failed: %s", e)
+        return jsonify({"ok": False, "error": "PDF generation failed"}), 500
 
 
 # ── Application Tracker API ───────────────────────────────────────────────────

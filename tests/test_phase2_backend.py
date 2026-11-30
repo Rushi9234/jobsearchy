@@ -23,6 +23,15 @@ from web_portal import app
 
 
 class TestPhase2Backend(unittest.TestCase):
+    def setUp(self):
+        import web_portal
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
+
+    def tearDown(self):
+        import web_portal
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
 
     def test_config_fallback_variable_names(self):
         with patch.dict(os.environ, {"RESEND_API_KEY": "re_test_key_123"}, clear=False):
