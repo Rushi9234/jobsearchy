@@ -146,8 +146,43 @@ class TestGovtAndRange(unittest.TestCase):
         filtered_ids_30d = [j["job_id"] for j in filtered_30d]
         self.assertIn("test_d3_old_posted", filtered_ids_30d)
 
+    def test_unstop_jobs_not_misclassified_as_hackathons_m6(self):
+        # M6: Normal jobs & internships from Unstop must NOT be tagged as hackathons
+        unstop_intern = {
+            "title": "Software Development Intern",
+            "company": "Tech Corp",
+            "source": "unstop",
+            "url": "https://unstop.com/internships/swe-123",
+        }
+        self.assertEqual(classify_job(unstop_intern), "internship")
+
+        unstop_job = {
+            "title": "Backend Software Engineer",
+            "company": "Enterprise Ltd",
+            "source": "unstop",
+            "url": "https://unstop.com/jobs/backend-456",
+        }
+        self.assertEqual(classify_job(unstop_job), "job")
+
+        unstop_hackathon = {
+            "title": "AI Innovation Hackathon 2026",
+            "company": "Tech Fest",
+            "source": "unstop",
+            "url": "https://unstop.com/competitions/ai-hack-789",
+        }
+        self.assertEqual(classify_job(unstop_hackathon), "hackathon")
+
+        devfolio_item = {
+            "title": "ETHIndia 2026",
+            "company": "Devfolio Community",
+            "source": "devfolio",
+            "url": "https://devfolio.co/ethindia",
+        }
+        self.assertEqual(classify_job(devfolio_item), "hackathon")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

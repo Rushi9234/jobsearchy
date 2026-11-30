@@ -883,16 +883,17 @@ def classify_job(j: dict) -> str:
     tags = " ".join(j.get("tags", []) if isinstance(j.get("tags"), list) else []).lower()
 
     # 1. HACKATHONS & COMPETITIONS
-    # Must come from a hackathon source OR have specific hackathon keywords in title/tags
-    # Avoid loose words like 'sprint' matching full-time jobs (e.g. 'Product Sprint Lead')
-    hackathon_platforms = ["unstop", "devfolio", "hackerearth"]
+    # Only classify as hackathon if title/tags contain explicit hackathon/competition terms,
+    # or if sourced from Devfolio (pure hackathon platform).
+    # Normal jobs and internships from Unstop/HackerEarth are routed to internship/job below.
     hackathon_keywords = [
         "hackathon", "challenge", "competition", "datathon", "ideathon",
-        "buildathon", "code sprint", "ctf"
+        "buildathon", "code sprint", "ctf", "coding contest", "hiring challenge"
     ]
-    is_hackathon_platform = any(s in src for s in hackathon_platforms)
-    has_hackathon_title = any(k in title for k in hackathon_keywords) or any(k in tags for k in hackathon_keywords)
-    if is_hackathon_platform or has_hackathon_title:
+    has_hackathon_term = any(k in title for k in hackathon_keywords) or any(k in tags for k in hackathon_keywords)
+    is_pure_hackathon_platform = "devfolio" in src
+
+    if has_hackathon_term or is_pure_hackathon_platform:
         return "hackathon"
 
     # 2. REAL GOVERNMENT / PMIS
