@@ -29,7 +29,7 @@ try:
     from utils.resume_llm_parser import parse_resume_hybrid
 except ImportError:
     parse_resume_hybrid = parse_resume
-from utils.matcher import batch_score, batch_score_and_coverage, coverage_score, explain_score as matcher_explain
+from utils.matcher import batch_score, batch_score_and_coverage, coverage_score, explain_score as matcher_explain, apply_feedback_ranking
 from utils.filters import filter_jobs
 from utils.career_gps import evaluate_career_gps
 from utils.joby_copilot import generate_joby_reply
@@ -37,7 +37,7 @@ from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
     toggle_saved, get_stats, insert_job, insert_jobs, is_seen, mark_seen, mark_seen_many, filter_unseen, log_scrape,
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
-    get_job_by_id, safe_int, record_feedback, unhide_job,
+    get_job_by_id, safe_int, record_feedback, unhide_job, get_feedback_rows,
     get_or_create_user, save_user_profile, get_user_profile, get_all_user_profiles,
     save_user_job_score, get_user_job_score, save_user_job_scores_batch, get_user_job_scores_map,
     touch_last_seen
@@ -979,7 +979,7 @@ def get_jobs():
         offset = 0
 
     sort_param = request.args.get("sort", "score")
-    if sort_param not in ("score", "date"):
+    if sort_param not in ("score", "match", "date"):
         return jsonify({"error": "invalid sort"}), 400
 
     try:
@@ -1085,7 +1085,16 @@ def get_jobs():
     if sort_param == "date":
         jobs.sort(key=lambda x: str(x.get("posted_at") or x.get("scraped_at", "")), reverse=True)
     else:
-        jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+        feedback_rows = []
+        try:
+            feedback_rows = get_feedback_rows(user_id=uid)
+        except Exception as e:
+            logger.warning("[api/jobs] failed to load feedback rows: %s", e)
+
+        if len(feedback_rows) >= 5:
+            jobs = apply_feedback_ranking(jobs, feedback_rows)
+        else:
+            jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
 
     if offset > 0:
         jobs = jobs[offset:]

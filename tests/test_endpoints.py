@@ -143,6 +143,26 @@ class TestEndpoints(unittest.TestCase):
         self.assertEqual(b.patch(f"/api/tracker/{entry_id}", json={"stage": "Offer"}).status_code, 404)
         self.assertEqual(b.delete(f"/api/tracker/{entry_id}").status_code, 404)
 
+    def test_api_jobs_applies_feedback_ranking_when_5_or_more_rows(self):
+        from database.db import record_feedback, get_or_create_user
+        token = "feedback-user-token-12345"
+        client = app.test_client()
+        client.environ_base["HTTP_X_USER_TOKEN"] = token
+        uid = get_or_create_user(token)["id"]
+
+        # Record 5 feedback rows
+        for i in range(5):
+            record_feedback(job_id=f"test_job_{i}", action="save", user_id=uid)
+
+        res = client.get("/api/jobs?sort=match")
+        self.assertEqual(res.status_code, 200)
+        jobs = res.get_json()
+        if jobs:
+            # First job should have feedback_adjustment and ranked_score populated
+            self.assertIn("feedback_adjustment", jobs[0])
+            self.assertIn("ranked_score", jobs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
+
