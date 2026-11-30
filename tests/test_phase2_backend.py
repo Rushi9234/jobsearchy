@@ -400,6 +400,61 @@ class TestPhase2Backend(unittest.TestCase):
             # Ensure it is today's date
             self.assertTrue(row2[0].startswith(datetime.now().strftime("%Y-%m-%d")))
 
+    def test_pipeline_fast_batch_dedup_and_save(self):
+        """P0-5: Deduplication preserves same job_id from different sources and uses batch insert."""
+        import web_portal
+        from unittest.mock import patch
+
+        token_d = f"pipe-user-d-{uuid.uuid4().hex[:12]}"
+        user_d = db.get_or_create_user(token_d)
+        db.save_user_profile(user_d["id"], {"name": "Batch Tester", "skills": ["python", "sql"]})
+
+        shared_id = f"dup_{uuid.uuid4().hex[:8]}"
+        job_src1 = {
+            "job_id": shared_id,
+            "source": "internshala",
+            "title": "Python Intern",
+            "company": "Alpha Corp",
+            "location": "Remote",
+            "duration": "2 months",
+            "stipend": "10000",
+            "url": "https://example.com/alpha",
+            "tags": ["python"],
+            "description": "Python internship at Alpha",
+            "scraped_at": datetime.now().isoformat(),
+        }
+        job_src2 = {
+            "job_id": shared_id,
+            "source": "linkedin",
+            "title": "Python Intern",
+            "company": "Beta Corp",
+            "location": "Remote",
+            "duration": "3 months",
+            "stipend": "12000",
+            "url": "https://example.com/beta",
+            "tags": ["python"],
+            "description": "Python internship at Beta",
+            "scraped_at": datetime.now().isoformat(),
+        }
+
+        def mock_run_scraper_multi(name, fn, kw, jtype, days):
+            if name == "Internshala":
+                return [job_src1]
+            elif name == "LinkedIn":
+                return [job_src2]
+            return []
+
+        with patch("web_portal._run_scraper", side_effect=mock_run_scraper_multi):
+            web_portal.run_pipeline_thread(days=7)
+
+        self.assertFalse(web_portal.pipeline_status.get("running"))
+        # Both jobs with same job_id from different sources should be inserted
+        with db.get_conn() as conn:
+            rows = conn.execute("SELECT id, source FROM jobs WHERE job_id=?", (shared_id,)).fetchall()
+            sources = {r[1] for r in rows}
+            self.assertIn("internshala", sources)
+            self.assertIn("linkedin", sources)
+
 
 if __name__ == "__main__":
     unittest.main()

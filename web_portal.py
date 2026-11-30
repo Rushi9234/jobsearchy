@@ -34,7 +34,7 @@ from utils.career_gps import evaluate_career_gps
 from utils.joby_copilot import generate_joby_reply
 from database.db import (
     get_conn, init_db, get_all_jobs, get_jobs_filtered, get_top_jobs, get_saved_jobs,
-    toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
+    toggle_saved, get_stats, insert_job, insert_jobs, is_seen, mark_seen, mark_seen_many, filter_unseen, log_scrape,
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
     get_job_by_id, safe_int, record_feedback, unhide_job,
     get_or_create_user, save_user_profile, get_user_profile, get_all_user_profiles,
@@ -679,37 +679,47 @@ def run_pipeline_thread(days=7):
 
         pipeline_status["message"]  = f"Filtering {len(all_jobs)} jobs..."
         pipeline_status["progress"] = 65
-        accepted, _ = filter_jobs(all_jobs)
+        accepted, rejected = filter_jobs(all_jobs)
 
-        pipeline_status["message"]  = f"AI scoring + coverage for {len(accepted)} jobs..."
+        # Fast deduplication by (jid, src) tuple
+        seen_keys = set()
+        deduped_accepted = []
+        for j in accepted:
+            jid = str(j.get("job_id") or j.get("id") or "")
+            src = str(j.get("source") or "")
+            if not jid or not src:
+                continue
+            key = (jid, src)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                deduped_accepted.append(j)
+
+        unseen_accepted = filter_unseen(deduped_accepted)
+
+        pipeline_status["message"]  = f"AI scoring + coverage for {len(unseen_accepted)} jobs..."
         pipeline_status["progress"] = 75
         primary_profile = profiles[0][1]
-        result = batch_score_and_coverage(dict(primary_profile), accepted)
+        result = batch_score_and_coverage(dict(primary_profile), unseen_accepted)
         scored_jobs = result if (result and isinstance(result[0], dict)) else [
-            {**job, "score": round(float(s), 2)} for job, s in zip(accepted, result)
+            {**job, "score": round(float(s), 2)} for job, s in zip(unseen_accepted, result)
         ]
+
+        for job in scored_jobs:
+            if "score" in job and "match_score" not in job:
+                job["match_score"] = job["score"]
 
         pipeline_status["message"]  = "Saving to database..."
         pipeline_status["progress"] = 90
-        seen_this_run = set()
-        new_count = 0
-        for job in scored_jobs:
-            job_id = job.get("job_id") or job.get("id", "")
-            source = job.get("source", "")
-            if not job_id or job_id in seen_this_run:
-                continue
-            seen_this_run.add(job_id)
-            if "score" in job and "match_score" not in job:
-                job["match_score"] = job["score"]
-            if not is_seen(job_id, source):
-                insert_job(job)
-                mark_seen(job_id, source)
-                new_count += 1
+        new_count = insert_jobs(scored_jobs)
+
+        all_seen = [(str(j.get("job_id") or j.get("id")), str(j.get("source")), None) for j in scored_jobs if (j.get("job_id") or j.get("id"))]
+        all_seen += [(str(j.get("job_id") or j.get("id")), str(j.get("source")), j.get("reject_reason", "filtered")) for j in rejected if (j.get("job_id") or j.get("id"))]
+        mark_seen_many(all_seen)
 
         # Per-user scores saved to job_scores for each user profile
         for uid, u_profile in profiles:
             try:
-                u_scored = batch_score(u_profile, accepted)
+                u_scored = batch_score(u_profile, scored_jobs)
                 score_rows = [
                     (
                         str(j.get("job_id") or j.get("id")),
