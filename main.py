@@ -27,7 +27,7 @@ logging.basicConfig(
 logger = logging.getLogger("searchy.main")
 
 from database.db import init_db, insert_job, insert_jobs, mark_seen, mark_seen_many, is_seen, filter_unseen, get_unnotified_jobs, \
-    mark_notified, log_scrape, get_stats
+    mark_notified, log_scrape, get_stats, touch_last_seen
 from utils.resume_parser import load_profile, parse_resume, save_profile
 from utils.matcher import batch_score
 from utils.filters import filter_jobs
@@ -183,6 +183,10 @@ def run_pipeline(
 
 
     logger.info("Total raw listings: %d", len(all_raw_jobs))
+    try:
+        touch_last_seen(all_raw_jobs)
+    except Exception as e:
+        logger.warning("touch_last_seen failed: %s", e)
 
     # ── Step 4: Deduplicate against seen_jobs ─────────────────────────────────
     new_jobs = filter_unseen(all_raw_jobs)

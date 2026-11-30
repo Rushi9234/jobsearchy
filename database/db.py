@@ -797,6 +797,50 @@ def get_jobs_filtered(
         return [dict(r) for r in rows]
 
 
+def touch_last_seen(jobs: list, db_path: Optional[str] = None) -> int:
+    """
+    Updates last_seen_at = datetime.now().isoformat() for existing jobs matching
+    (job_id, source) or fingerprint.
+    Returns the number of rows touched.
+    """
+    if not jobs:
+        return 0
+    from utils.dedup import fingerprint
+    from datetime import datetime
+
+    now = datetime.now().isoformat()
+    job_keys = []
+    for j in jobs:
+        jid = str(j.get("job_id") or j.get("id") or "")
+        src = str(j.get("source") or "")
+        fp = j.get("fingerprint") or ""
+        if not fp and (j.get("title") or j.get("company")):
+            try:
+                fp = fingerprint(j)
+            except Exception:
+                fp = ""
+        if jid or fp:
+            job_keys.append((now, jid, src, fp))
+
+    if not job_keys:
+        return 0
+
+    touched = 0
+    with get_conn(db_path) as conn:
+        for i in range(0, len(job_keys), 500):
+            chunk = job_keys[i:i + 500]
+            cur = conn.executemany(
+                """UPDATE jobs
+                   SET last_seen_at = ?
+                   WHERE (job_id = ? AND source = ? AND job_id != '')
+                      OR (fingerprint = ? AND fingerprint != '')""",
+                chunk
+            )
+            if cur.rowcount and cur.rowcount > 0:
+                touched += cur.rowcount
+    return touched
+
+
 def purge_old_jobs(retention_days: int = 60, db_path: Optional[str] = None) -> int:
     """
     Deletes unsaved jobs older than retention_days that haven't been seen recently.

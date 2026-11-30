@@ -38,7 +38,8 @@ from database.db import (
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
     get_job_by_id, safe_int, record_feedback, unhide_job,
     get_or_create_user, save_user_profile, get_user_profile, get_all_user_profiles,
-    save_user_job_score, get_user_job_score, save_user_job_scores_batch, get_user_job_scores_map
+    save_user_job_score, get_user_job_score, save_user_job_scores_batch, get_user_job_scores_map,
+    touch_last_seen
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
 from scrapers.company_scraper import scrape_linkedin
@@ -671,6 +672,10 @@ def run_pipeline_thread(days=7):
         print(f"[Pipeline] Totals — {summary}")
         pipeline_status["message"]  = f"Found {len(all_jobs)} raw jobs across all sources..."
         pipeline_status["progress"] = 60
+        try:
+            touch_last_seen(all_jobs)
+        except Exception as e:
+            logger.warning("[Pipeline] touch_last_seen failed: %s", e)
 
         pipeline_status["message"]  = f"Filtering {len(all_jobs)} jobs..."
         pipeline_status["progress"] = 65

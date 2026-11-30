@@ -361,6 +361,45 @@ class TestPhase2Backend(unittest.TestCase):
         self.assertIsNotNone(score_record)
         self.assertGreater(score_record["score"], 0)
 
+    def test_touch_last_seen_refreshes_timestamp(self):
+        """P0-4: touch_last_seen refreshes last_seen_at for existing jobs."""
+        from datetime import datetime, timedelta
+        test_jid = f"test_stale_touch_{uuid.uuid4().hex[:8]}"
+        stale_date = (datetime.now() - timedelta(days=20)).isoformat()
+
+        job_data = {
+            "job_id": test_jid,
+            "source": "internshala",
+            "title": "Stale Job Touch Test",
+            "company": "Stale Corp",
+            "location": "Remote",
+            "duration": "2 months",
+            "stipend": "10000",
+            "url": "https://example.com/stale-touch",
+            "tags": ["python"],
+            "description": "Python job stale test",
+            "match_score": 75.0,
+            "scraped_at": stale_date,
+            "last_seen_at": stale_date,
+        }
+        db.insert_job(job_data)
+
+        # Confirm it was inserted with stale last_seen_at
+        with db.get_conn() as conn:
+            row = conn.execute("SELECT last_seen_at FROM jobs WHERE job_id=?", (test_jid,)).fetchone()
+            self.assertEqual(row[0], stale_date)
+
+        # Call touch_last_seen
+        touched = db.touch_last_seen([{"job_id": test_jid, "source": "internshala"}])
+        self.assertEqual(touched, 1)
+
+        # Verify last_seen_at is now fresh
+        with db.get_conn() as conn:
+            row2 = conn.execute("SELECT last_seen_at FROM jobs WHERE job_id=?", (test_jid,)).fetchone()
+            self.assertNotEqual(row2[0], stale_date)
+            # Ensure it is today's date
+            self.assertTrue(row2[0].startswith(datetime.now().strftime("%Y-%m-%d")))
+
 
 if __name__ == "__main__":
     unittest.main()
