@@ -297,9 +297,16 @@ def _rescore_all_jobs(profile: dict, user_id: int = None):
 @app.route("/healthz", methods=["GET"])
 def healthz():
     try:
+        from database.db import get_conn, get_db_backend
         with get_conn() as conn:
             conn.execute("SELECT 1").fetchone()
-        return jsonify({"ok": True}), 200
+
+        backend = get_db_backend()
+        turso_configured = bool(os.getenv("TURSO_DATABASE_URL"))
+        if turso_configured and backend != "turso":
+            return jsonify({"ok": False, "error": "turso_configured_but_inactive", "db_backend": backend}), 503
+
+        return jsonify({"ok": True, "db_backend": backend}), 200
     except Exception as e:
         logger.error(f"[Healthz] DB check failed: {e}")
         return jsonify({"ok": False, "error": "unhealthy"}), 500

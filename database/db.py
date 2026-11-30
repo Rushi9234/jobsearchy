@@ -18,24 +18,53 @@ DB_PATH = Path(os.environ.get("SEARCHY_DB", str(DEFAULT_DB_PATH)))
 logger = logging.getLogger(__name__)
 
 
+DB_BACKEND = "sqlite"
+
+
+def get_db_backend() -> str:
+    global DB_BACKEND
+    turso_url = os.getenv("TURSO_DATABASE_URL")
+    if turso_url and DB_BACKEND == "turso":
+        return "turso"
+    return "sqlite"
+
+
 def _connect(db_path: Optional[str] = None):
     """
-    Creates and returns a connection. Tries Turso Cloud first if configured,
-    falling back to local SQLite on import or connection errors.
+    Creates and returns a connection. Tries Turso Cloud first if configured.
+    If TURSO_DATABASE_URL is set and connection fails, raises RuntimeError
+    unless ALLOW_SQLITE_FALLBACK='1'.
     """
+    global DB_BACKEND
     turso_url = os.getenv("TURSO_DATABASE_URL")
     turso_token = os.getenv("TURSO_AUTH_TOKEN")
+    allow_fallback = os.getenv("ALLOW_SQLITE_FALLBACK", "0").strip() == "1"
 
     if turso_url and not db_path:
         try:
             import libsql_experimental as libsql
             conn = libsql.connect(database=turso_url, auth_token=turso_token)
             conn.row_factory = sqlite3.Row
+            DB_BACKEND = "turso"
             return conn
-        except ImportError:
-            logger.debug("[DB] libsql_experimental not installed. Using local SQLite.")
+        except ImportError as e:
+            if not allow_fallback:
+                raise RuntimeError(
+                    "TURSO_DATABASE_URL is set but libsql_experimental is not installed. "
+                    "Install libsql_experimental or set ALLOW_SQLITE_FALLBACK=1."
+                ) from e
+            logger.warning("[DB] libsql_experimental not installed. Falling back to local SQLite.")
+            DB_BACKEND = "sqlite"
         except Exception as e:
+            if not allow_fallback:
+                raise RuntimeError(
+                    f"TURSO_DATABASE_URL is set but failed to connect to Turso cloud: {e}. "
+                    "Set ALLOW_SQLITE_FALLBACK=1 to allow local SQLite fallback."
+                ) from e
             logger.warning("[DB] Failed to connect to Turso cloud: %s. Falling back to local SQLite.", e)
+            DB_BACKEND = "sqlite"
+    else:
+        DB_BACKEND = "sqlite"
 
     path = db_path or os.environ.get("SEARCHY_DB") or str(DB_PATH)
     conn = sqlite3.connect(path, timeout=15, check_same_thread=False)

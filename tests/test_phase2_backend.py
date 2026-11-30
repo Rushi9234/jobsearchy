@@ -455,6 +455,44 @@ class TestPhase2Backend(unittest.TestCase):
             self.assertIn("internshala", sources)
             self.assertIn("linkedin", sources)
 
+    def test_turso_connection_failure_raises_runtime_error_without_fallback(self):
+        """P0-6: TURSO_DATABASE_URL connection failure raises RuntimeError when ALLOW_SQLITE_FALLBACK=0."""
+        with patch.dict(os.environ, {"TURSO_DATABASE_URL": "libsql://invalid-turso.io", "ALLOW_SQLITE_FALLBACK": "0"}):
+            with self.assertRaises(RuntimeError) as ctx:
+                with db.get_conn():
+                    pass
+            self.assertIn("TURSO_DATABASE_URL is set", str(ctx.exception))
+
+    def test_turso_connection_failure_falls_back_when_fallback_enabled(self):
+        """P0-6: TURSO_DATABASE_URL connection failure falls back to SQLite when ALLOW_SQLITE_FALLBACK=1."""
+        with patch.dict(os.environ, {"TURSO_DATABASE_URL": "libsql://invalid-turso.io", "ALLOW_SQLITE_FALLBACK": "1"}):
+            with db.get_conn() as conn:
+                row = conn.execute("SELECT 1").fetchone()
+                self.assertEqual(row[0], 1)
+            self.assertEqual(db.get_db_backend(), "sqlite")
+
+    def test_healthz_reports_db_backend_and_turso_status(self):
+        """P0-6: /healthz reports db_backend, returns 200 on healthy SQLite, and 503 if Turso is configured but inactive."""
+        client = app.test_client()
+
+        # Healthy SQLite
+        with patch.dict(os.environ, {"TURSO_DATABASE_URL": "", "ALLOW_SQLITE_FALLBACK": "0"}):
+            db.DB_BACKEND = "sqlite"
+            resp = client.get("/healthz")
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            self.assertTrue(data.get("ok"))
+            self.assertEqual(data.get("db_backend"), "sqlite")
+
+        # Turso configured but fell back to SQLite -> 503
+        with patch.dict(os.environ, {"TURSO_DATABASE_URL": "libsql://demo.turso.io", "ALLOW_SQLITE_FALLBACK": "1"}):
+            db.DB_BACKEND = "sqlite"
+            resp2 = client.get("/healthz")
+            self.assertEqual(resp2.status_code, 503)
+            data2 = resp2.get_json()
+            self.assertFalse(data2.get("ok"))
+            self.assertEqual(data2.get("error"), "turso_configured_but_inactive")
+
 
 if __name__ == "__main__":
     unittest.main()

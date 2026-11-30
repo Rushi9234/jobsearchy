@@ -18,6 +18,8 @@ def isolate_test_environment(tmp_path, monkeypatch):
 
     monkeypatch.setenv("SEARCHY_DB", str(test_db))
     monkeypatch.setenv("PROFILE_PATH", str(test_profile))
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
 
     from database.db import init_db
     init_db(str(test_db))
