@@ -96,32 +96,71 @@ class TestSecurityS2(unittest.TestCase):
         os.environ.pop("ADMIN_TOKEN", None)
 
     def test_profile_unauthorized_without_token(self):
-        # Anonymous GET /api/profile must return 401
+        # Anonymous GET /api/profile without user token must return 401
+        self.client.environ_base.pop("HTTP_X_USER_TOKEN", None)
         res = self.client.get("/api/profile")
         self.assertEqual(res.status_code, 401)
-        self.assertEqual(res.get_json().get("ok"), False)
+        self.assertEqual(res.get_json().get("error"), "missing_or_invalid_user_token")
 
     def test_upload_resume_unauthorized_without_token(self):
-        # Anonymous POST /api/upload-resume must return 401
+        # Anonymous POST /api/upload-resume without user token must return 401
+        self.client.environ_base.pop("HTTP_X_USER_TOKEN", None)
         res = self.client.post("/api/upload-resume")
         self.assertEqual(res.status_code, 401)
-        self.assertEqual(res.get_json().get("ok"), False)
+        self.assertEqual(res.get_json().get("error"), "missing_or_invalid_user_token")
 
     def test_joby_chat_unauthorized_without_token(self):
-        # Anonymous POST /api/joby-chat must return 401
+        # Anonymous POST /api/joby-chat without user token must return 401
+        self.client.environ_base.pop("HTTP_X_USER_TOKEN", None)
         res = self.client.post("/api/joby-chat", json={"message": "hello"})
         self.assertEqual(res.status_code, 401)
-        self.assertEqual(res.get_json().get("ok"), False)
+        self.assertEqual(res.get_json().get("error"), "missing_or_invalid_user_token")
 
     def test_profile_authorized_with_token(self):
-        # With valid X-Admin-Token, request reaches profile logic (not 401)
-        res = self.client.get(
-            "/api/profile",
+        # With valid user token (default on client), request reaches profile logic (not 401)
+        res = self.client.get("/api/profile")
+        self.assertIn(res.status_code, [200, 404])
+
+    def test_upload_resume_works_with_user_token_no_admin(self):
+        """P0-1: POST a tiny valid PDF fixture with user token (no admin); must not be 401."""
+        import io
+        minimal_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer<<>>startxref\n25\n%%EOF\n"
+        data = {"resume": (io.BytesIO(minimal_pdf), "sample.pdf")}
+        res = self.client.post(
+            "/api/upload-resume",
+            data=data,
+            content_type="multipart/form-data"
+        )
+        self.assertNotEqual(res.status_code, 401)
+
+    def test_no_user_token_returns_401_on_api_jobs(self):
+        """P0-1: Client with environ_base header removed -> 401 on /api/jobs."""
+        self.client.environ_base.pop("HTTP_X_USER_TOKEN", None)
+        res = self.client.get("/api/jobs")
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.get_json().get("error"), "missing_or_invalid_user_token")
+
+    def test_run_pipeline_needs_admin_token(self):
+        """P0-1: User token only -> 401; correct X-Admin-Token with ADMIN_TOKEN set -> 200/202."""
+        # 1. User token only (no X-Admin-Token) -> 401
+        res = self.client.post("/api/run-pipeline")
+        self.assertEqual(res.status_code, 401)
+
+        # 2. Correct X-Admin-Token -> 200 or 202
+        res_auth = self.client.post(
+            "/api/run-pipeline",
             headers={"X-Admin-Token": "test-secret-token-12345"}
         )
-        self.assertIn(res.status_code, [200, 404])
-        if res.status_code == 401:
-            self.fail("Authorized token was rejected with 401")
+        self.assertIn(res_auth.status_code, [200, 202])
+
+    def test_invalid_token_format_rejected(self):
+        """P0-1: Token 'abc' (< 16 chars) must be rejected with 401."""
+        res = self.client.get(
+            "/api/jobs",
+            headers={"X-User-Token": "abc"}
+        )
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.get_json().get("error"), "missing_or_invalid_user_token")
 
 
 class TestSecurityS3(unittest.TestCase):
@@ -313,6 +352,7 @@ def test_client():
     return app.test_client()
 
 def test_t2_anonymous_profile_returns_401(test_client, auth_env):
+    test_client.environ_base.pop("HTTP_X_USER_TOKEN", None)
     res = test_client.get("/api/profile")
     assert res.status_code == 401
 
@@ -346,7 +386,8 @@ def test_cdn_scripts_have_sri_and_crossorigin():
     assert html.count('integrity="sha384-') >= 3
     assert html.count('crossorigin="anonymous"') >= 3
 
-def test_mutating_tracker_and_job_routes_require_admin_when_configured(test_client, auth_env):
+def test_mutating_tracker_and_job_routes_require_user_token(test_client):
+    test_client.environ_base.pop("HTTP_X_USER_TOKEN", None)
     assert test_client.post("/api/tracker", json={"company": "Acme", "role": "SWE"}).status_code == 401
     assert test_client.patch("/api/tracker/1", json={"stage": "Offer"}).status_code == 401
     assert test_client.delete("/api/tracker/1").status_code == 401

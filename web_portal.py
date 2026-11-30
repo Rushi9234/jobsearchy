@@ -162,24 +162,28 @@ def require_admin():
     return None
 
 
+ADMIN_ONLY_PATHS = {
+    "/api/run-pipeline",
+    "/api/send-digest",
+    "/api/pipeline-reset",
+    "/api/download-handbook",
+}
+PUBLIC_API_PATHS = {"/api/pipeline-status"}
+USER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
 @app.before_request
 def guard_protected_routes():
-    """
-    S2 Security Guard: Gate profile, resume upload, and Joby chat endpoints
-    behind X-Admin-Token to prevent public data exposure or unauthorized overwrites.
-    """
+    if request.method == "OPTIONS":
+        return None
     path = request.path
-    if path == "/api/profile" or path.startswith("/api/profile/") or path == "/api/upload-resume" or path == "/api/joby-chat":
-        err = require_admin()
-        if err:
-            return err
-    if os.environ.get("ADMIN_TOKEN") and request.method in ("POST", "PATCH", "DELETE"):
-        if path.startswith("/api/tracker") or (
-            path.startswith("/api/jobs/") and path.endswith(("/save", "/hide", "/unhide"))
-        ):
-            err = require_admin()
-            if err:
-                return err
+    if path in ADMIN_ONLY_PATHS:
+        return require_admin()
+    if path.startswith("/api/") and path not in PUBLIC_API_PATHS:
+        token = request.headers.get("X-User-Token") or request.cookies.get("user_token") or ""
+        if not USER_TOKEN_RE.match(token):
+            return jsonify({"error": "missing_or_invalid_user_token"}), 401
+    return None
 
 
 @app.after_request

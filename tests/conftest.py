@@ -23,3 +23,16 @@ def isolate_test_environment(tmp_path, monkeypatch):
     init_db(str(test_db))
 
     yield
+
+
+@pytest.fixture(autouse=True)
+def default_user_token(monkeypatch):
+    from flask import Flask
+    orig = Flask.test_client
+
+    def patched(self, *a, **kw):
+        c = orig(self, *a, **kw)
+        c.environ_base["HTTP_X_USER_TOKEN"] = "test-user-token-0001"
+        return c
+
+    monkeypatch.setattr(Flask, "test_client", patched)
