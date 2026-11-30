@@ -1925,34 +1925,6 @@ def interaction_stats():
         return jsonify({"error": "Internal server error"}), 500
 
 
-# ── In-App Scheduled Automation (4x Daily Pipeline for Production) ────────────
-_scheduler_started = False
-
-def _start_background_scheduler():
-    global _scheduler_started
-    if _scheduler_started:
-        return
-    _scheduler_started = True
-
-    def _loop():
-        time.sleep(60)
-        while True:
-            try:
-                logger.info("[AutoScheduler] Triggering periodic scrape pipeline...")
-                from main import run_pipeline
-                run_pipeline(send_telegram=True, send_email=True, digest_only=True)
-            except Exception as e:
-                logger.warning(f"[AutoScheduler] Periodic pipeline run skipped: {e}")
-            time.sleep(21600)
-
-    t = threading.Thread(target=_loop, daemon=True, name="JobSearchyAutoScheduler")
-    t.start()
-    logger.info("[AutoScheduler] In-app 4x daily automation thread initialized.")
-
-if os.getenv("ENABLE_SCHEDULER", "0") == "1":
-    _start_background_scheduler()
-
-
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         try:
