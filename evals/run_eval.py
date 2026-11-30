@@ -9,6 +9,7 @@ import os
 import json
 import csv
 import math
+import random
 import argparse
 from datetime import datetime
 from typing import List, Dict, Tuple, Any
@@ -74,14 +75,61 @@ def load_dataset() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[Tup
             if line.strip():
                 jobs.append(json.loads(line))
 
-    # 3. Load labels
+    # 3. Load labels (honest fallback: human-verified -> synthetic heuristic)
     labels = {}
-    with open(os.path.join(base_dir, "labels.csv"), "r", encoding="utf-8") as f:
+    label_file = os.path.join(base_dir, "labels_human.csv")
+    if not os.path.exists(label_file):
+        label_file = os.path.join(base_dir, "labels_synthetic.csv")
+    if not os.path.exists(label_file):
+        label_file = os.path.join(base_dir, "labels.csv")
+
+    with open(label_file, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            labels[(row["profile_id"], row["job_id"])] = int(row["label"])
+            raw_val = row.get("label") if "label" in row else row.get("human_label")
+            if raw_val is not None and str(raw_val).strip() != "":
+                try:
+                    labels[(row["profile_id"], row["job_id"])] = int(raw_val)
+                except ValueError:
+                    continue
 
     return profiles, jobs, labels
+
+
+def compute_random_baseline(
+    profiles: List[Dict[str, Any]],
+    jobs: List[Dict[str, Any]],
+    labels: Dict[Tuple[str, str], int],
+    trials: int = 10,
+    seed: int = 42,
+) -> Dict[str, float]:
+    """Computes expected performance of a uniform random ranker baseline across trials."""
+    rng = random.Random(seed)
+    ndcg_list, p5_list, mrr_list = [], [], []
+
+    for _ in range(trials):
+        t_ndcg, t_p5, t_mrr = [], [], []
+        for profile in profiles:
+            pid = profile.get("id") or profile.get("name")
+            shuffled_jobs = list(jobs)
+            rng.shuffle(shuffled_jobs)
+
+            ranked_labels = [labels.get((pid, j["job_id"]), 0) for j in shuffled_jobs]
+            ideal_labels = [labels.get((pid, j["job_id"]), 0) for j in jobs]
+
+            t_ndcg.append(compute_ndcg_at_k(ranked_labels, ideal_labels, k=10))
+            t_p5.append(compute_precision_at_k(ranked_labels, k=5))
+            t_mrr.append(compute_mrr(ranked_labels))
+
+        ndcg_list.append(sum(t_ndcg) / len(t_ndcg) if t_ndcg else 0.0)
+        p5_list.append(sum(t_p5) / len(t_p5) if t_p5 else 0.0)
+        mrr_list.append(sum(t_mrr) / len(t_mrr) if t_mrr else 0.0)
+
+    return {
+        "ndcg_10": round(sum(ndcg_list) / len(ndcg_list), 4),
+        "precision_5": round(sum(p5_list) / len(p5_list), 4),
+        "mrr": round(sum(mrr_list) / len(mrr_list), 4),
+    }
 
 
 def evaluate(profiles=None, jobs=None, labels=None) -> Dict[str, Any]:
@@ -123,15 +171,24 @@ def evaluate(profiles=None, jobs=None, labels=None) -> Dict[str, Any]:
     macro_p5 = sum(p5_list) / len(p5_list) if p5_list else 0.0
     macro_mrr = sum(mrr_list) / len(mrr_list) if mrr_list else 0.0
 
+    random_base = compute_random_baseline(profiles, jobs, labels)
+
     report = {
         "timestamp": datetime.now().isoformat(),
         "num_profiles": len(profiles),
         "num_jobs": len(jobs),
         "num_labels": len(labels),
+        "label_source": "synthetic_heuristic",
         "metrics": {
             "ndcg_10": round(macro_ndcg, 4),
             "precision_5": round(macro_p5, 4),
             "mrr": round(macro_mrr, 4),
+        },
+        "random_baseline": random_base,
+        "lift_over_random": {
+            "ndcg_10_gain": round(macro_ndcg - random_base["ndcg_10"], 4),
+            "precision_5_gain": round(macro_p5 - random_base["precision_5"], 4),
+            "mrr_gain": round(macro_mrr - random_base["mrr"], 4),
         },
         "profiles": profile_results,
     }
@@ -143,7 +200,8 @@ def print_report_table(report: Dict[str, Any]) -> None:
     print("           JOBSEARCHY MATCHER EVALUATION REPORT")
     print("=" * 65)
     print(f"Timestamp    : {report['timestamp']}")
-    print(f"Profiles     : {report['num_profiles']} | Jobs: {report['num_jobs']} | Labels: {report['num_labels']}")
+    lbl_src = report.get('label_source', 'synthetic_heuristic')
+    print(f"Profiles     : {report['num_profiles']} | Jobs: {report['num_jobs']} | Labels: {report['num_labels']} ({lbl_src})")
     print("-" * 65)
     print(f"{'Profile ID':<22} | {'NDCG@10':<9} | {'P@5':<7} | {'MRR':<7}")
     print("-" * 65)
@@ -151,7 +209,12 @@ def print_report_table(report: Dict[str, Any]) -> None:
         print(f"{p['profile_id']:<22} | {p['ndcg_10']:<9.4f} | {p['precision_5']:<7.4f} | {p['mrr']:<7.4f}")
     print("-" * 65)
     m = report["metrics"]
-    print(f"{'MACRO AVERAGE':<22} | {m['ndcg_10']:<9.4f} | {m['precision_5']:<7.4f} | {m['mrr']:<7.4f}")
+    rb = report.get("random_baseline", {})
+    lift = report.get("lift_over_random", {})
+    print(f"{'MATCHER AVERAGE':<22} | {m['ndcg_10']:<9.4f} | {m['precision_5']:<7.4f} | {m['mrr']:<7.4f}")
+    if rb:
+        print(f"{'RANDOM BASELINE':<22} | {rb.get('ndcg_10', 0.0):<9.4f} | {rb.get('precision_5', 0.0):<7.4f} | {rb.get('mrr', 0.0):<7.4f}")
+        print(f"{'LIFT OVER RANDOM':<22} | {lift.get('ndcg_10_gain', 0.0):<+9.4f} | {lift.get('precision_5_gain', 0.0):<+7.4f} | {lift.get('mrr_gain', 0.0):<+7.4f}")
     print("=" * 65 + "\n")
 
 
