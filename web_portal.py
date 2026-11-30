@@ -946,6 +946,8 @@ def get_jobs():
     days         = request.args.get("days",         None, type=int)
     job_type     = request.args.get("job_type",     "")
 
+    uid = _get_current_user()["id"]
+
     # High-performance SQL-indexed date & score pre-filtering (bypasses heavy Python memory loops)
     fetch_limit = 1000 if (job_type or search) else max(limit or 100, 100)
     jobs = get_jobs_filtered(
@@ -954,10 +956,13 @@ def get_jobs():
         source=source if source else None,
         limit=fetch_limit,
         include_hidden=include_hidden,
+        user_id=uid,
     )
 
+    saved_ids = {r["id"] for r in get_saved_jobs(uid)}
     classified_jobs = []
     for j in jobs:
+        j["is_saved"] = 1 if j.get("id") in saved_ids else 0
         if "match_score" in j and "score" not in j:
             j["score"] = j["match_score"]
         j["job_type"] = classify_job(j)
@@ -1236,11 +1241,12 @@ def export_jobs_csv():
         return jsonify({"error": "invalid export type"}), 400
     output = io.StringIO()
     writer = csv.writer(output)
+    uid = _get_current_user()["id"]
 
     if export_type == "tracker":
         writer.writerow(["ID", "Company", "Role", "Stage", "Applied Date", "Notes", "Job URL"])
         with get_conn() as conn:
-            rows = conn.execute("SELECT id, company, role, stage, applied_at, note, url FROM app_tracker ORDER BY id DESC").fetchall()
+            rows = conn.execute("SELECT id, company, role, stage, applied_at, note, url FROM app_tracker WHERE user_id=? ORDER BY id DESC", (uid,)).fetchall()
             for r in rows:
                 writer.writerow([r["id"], _csv_safe(r["company"]), _csv_safe(r["role"]), _csv_safe(r["stage"]), _csv_safe(r["applied_at"]), _csv_safe(r["note"] or ""), _csv_safe(r["url"] or "")])
         filename = "JobSearchy_Applications_Tracker.csv"
@@ -1248,9 +1254,9 @@ def export_jobs_csv():
         writer.writerow(["Title", "Company", "Location", "Match Score (%)", "Source", "Duration", "Stipend", "URL", "Date Scraped"])
         with get_conn() as conn:
             if export_type == "saved":
-                rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs WHERE is_saved=1 ORDER BY match_score DESC").fetchall()
+                rows = conn.execute("SELECT j.title, j.company, j.location, j.match_score, j.source, j.duration, j.stipend, j.url, j.scraped_at FROM jobs j JOIN user_saved s ON s.job_id=j.id WHERE s.user_id=? ORDER BY j.match_score DESC", (uid,)).fetchall()
             else:
-                rows = conn.execute("SELECT title, company, location, match_score, source, duration, stipend, url, scraped_at FROM jobs ORDER BY match_score DESC LIMIT 500").fetchall()
+                rows = get_jobs_filtered(user_id=uid, limit=500)
             for r in rows:
                 writer.writerow([_csv_safe(r["title"]), _csv_safe(r["company"] or ""), _csv_safe(r["location"] or ""), round(r["match_score"] or 0), _csv_safe(r["source"]), _csv_safe(r["duration"] or ""), _csv_safe(r["stipend"] or ""), _csv_safe(r["url"]), _csv_safe(r["scraped_at"] or "")])
         filename = f"JobSearchy_{export_type.capitalize()}_Jobs.csv"
@@ -1269,12 +1275,18 @@ def get_top():
         limit = safe_int(request.args.get("limit"), default=20, lo=1, hi=100)
     except ValueError:
         return jsonify({"error": "invalid limit"}), 400
-    return jsonify(get_top_jobs(limit=limit))
+    uid = _get_current_user()["id"]
+    jobs = get_top_jobs(limit=limit)
+    saved_ids = {r["id"] for r in get_saved_jobs(uid)}
+    for j in jobs:
+        j["is_saved"] = 1 if j.get("id") in saved_ids else 0
+    return jsonify(jobs)
 
 
 @app.route("/api/jobs/saved", methods=["GET"])
 def get_saved():
-    return jsonify(get_saved_jobs())
+    uid = _get_current_user()["id"]
+    return jsonify(get_saved_jobs(uid))
 
 
 @app.route("/api/jobs/<int:job_id>/save", methods=["POST"])
@@ -1282,9 +1294,9 @@ def save_job(job_id):
     job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
-    currently_saved = bool(job.get("is_saved", 0))
-    toggle_saved(job_id, not currently_saved)
-    return jsonify({"success": True, "saved": not currently_saved})
+    uid = _get_current_user()["id"]
+    new = toggle_saved(job_id, uid)
+    return jsonify({"success": True, "saved": new})
 
 
 @app.route("/api/jobs/<job_id>/hide", methods=["POST"])
@@ -1292,9 +1304,10 @@ def hide_job(job_id):
     job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
-    record_feedback(str(job["id"]), "hide")
+    uid = _get_current_user()["id"]
+    record_feedback(str(job["id"]), "hide", uid)
     if job.get("job_id") and str(job["job_id"]) != str(job["id"]):
-        record_feedback(str(job["job_id"]), "hide")
+        record_feedback(str(job["job_id"]), "hide", uid)
     return jsonify({"success": True, "hidden": True, "job_id": job["id"]})
 
 
@@ -1303,9 +1316,10 @@ def unhide_job_route(job_id):
     job = get_job_by_id(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
-    unhide_job(str(job["id"]))
+    uid = _get_current_user()["id"]
+    unhide_job(str(job["id"]), uid)
     if job.get("job_id"):
-        unhide_job(str(job["job_id"]))
+        unhide_job(str(job["job_id"]), uid)
     return jsonify({"success": True, "hidden": False, "job_id": job["id"]})
 
 
@@ -1313,7 +1327,8 @@ def unhide_job_route(job_id):
 # ── Stats API ─────────────────────────────────────────────────────────────────
 @app.route("/api/stats", methods=["GET"])
 def get_statistics():
-    return jsonify(get_stats())
+    uid = _get_current_user()["id"]
+    return jsonify(get_stats(user_id=uid))
 
 
 # ── Send email digest ─────────────────────────────────────────────────────────
@@ -1472,7 +1487,8 @@ def export_digest_pdf():
 # ── Application Tracker API ───────────────────────────────────────────────────
 @app.route("/api/tracker", methods=["GET"])
 def get_tracker():
-    return jsonify(get_tracker_entries())
+    uid = _get_current_user()["id"]
+    return jsonify(get_tracker_entries(uid))
 
 @app.route("/api/tracker", methods=["POST"])
 def create_tracker():
@@ -1488,8 +1504,10 @@ def create_tracker():
     safe_tracker_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else ""
     stage = data.get("stage") if isinstance(data.get("stage"), str) and data.get("stage").strip() else "Applied"
     note = data.get("note") if isinstance(data.get("note"), str) else ""
+    uid = _get_current_user()["id"]
     entry_id = add_tracker_entry(
         company=company.strip()[:200], role=role.strip()[:200],
+        user_id=uid,
         url=safe_tracker_url, stage=stage.strip()[:50],
         note=note[:1000]
     )
@@ -1503,12 +1521,18 @@ def update_tracker(entry_id):
     stage = data.get("stage")
     if not isinstance(stage, str) or not stage.strip():
         return jsonify({"error": "stage required"}), 400
-    update_tracker_stage(entry_id, stage.strip()[:50])
+    uid = _get_current_user()["id"]
+    ok = update_tracker_stage(entry_id, stage.strip()[:50], uid)
+    if not ok:
+        return jsonify({"error": "not found"}), 404
     return jsonify({"success": True})
 
 @app.route("/api/tracker/<int:entry_id>", methods=["DELETE"])
 def delete_tracker(entry_id):
-    delete_tracker_entry(entry_id)
+    uid = _get_current_user()["id"]
+    ok = delete_tracker_entry(entry_id, uid)
+    if not ok:
+        return jsonify({"error": "not found"}), 404
     return jsonify({"success": True})
 
 
@@ -1755,21 +1779,8 @@ def remove_skill():
 
 # ── User interaction tracking (for preference learning) ──────────────────────
 def _init_interactions_table():
-    """Tracks user interactions with jobs for future preference learning."""
-    try:
-        with get_conn() as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS user_interactions (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    job_id        INTEGER NOT NULL,
-                    action        TEXT NOT NULL,
-                    ts            REAL NOT NULL
-                )
-            """)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_interactions_action ON user_interactions(action)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_interactions_ts ON user_interactions(ts)")
-    except Exception as e:
-        logger.warning(f"[init] Could not create interactions table: {e}")
+    """Table is now created in init_db(). Kept as no-op pass for compatibility."""
+    pass
 
 
 # Init on import (safe — idempotent)
@@ -1783,19 +1794,20 @@ except Exception as e:
 def track_interaction():
     """
     Record a user action on a job. Used later to learn preferences.
-    Body: {job_id: int, action: 'view'|'click'|'save'|'unsave'|'apply'|'dismiss'}
+    Body: {job_id: int, action: 'view'|'click'|'save'|'apply'|'hide'}
     """
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     job_id = data.get("job_id")
     action = (data.get("action") or "").strip().lower()
-    if not job_id or action not in {"view", "click", "save", "unsave", "apply", "dismiss"}:
+    if not job_id or action not in {"view", "click", "save", "apply", "hide"}:
         return jsonify({"error": "job_id and valid action required"}), 400
 
+    uid = _get_current_user()["id"]
     try:
         with get_conn() as conn:
             conn.execute(
-                "INSERT INTO user_interactions (job_id, action, ts) VALUES (?, ?, ?)",
-                (int(job_id), action, time.time()),
+                "INSERT INTO user_interactions (job_id, action, ts, user_id) VALUES (?, ?, ?, ?)",
+                (int(job_id), action, time.time(), uid),
             )
         return jsonify({"success": True})
     except Exception:
@@ -1805,10 +1817,14 @@ def track_interaction():
 
 @app.route("/api/interaction-stats", methods=["GET"])
 def interaction_stats():
-    """Returns counts of each interaction type, useful for Analytics tab."""
+    """Returns counts of each interaction type for current user."""
+    uid = _get_current_user()["id"]
     try:
         with get_conn() as conn:
-            rows = conn.execute("SELECT action, COUNT(*) FROM user_interactions GROUP BY action").fetchall()
+            rows = conn.execute(
+                "SELECT action, COUNT(*) FROM user_interactions WHERE user_id=? GROUP BY action",
+                (uid,)
+            ).fetchall()
             return jsonify({row[0]: row[1] for row in rows})
     except Exception:
         logger.exception("[interaction-stats] failed")

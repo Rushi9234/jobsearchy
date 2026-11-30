@@ -738,7 +738,8 @@ def get_jobs_filtered(
     query = """
         SELECT * FROM jobs
         WHERE match_score >= ?
-          AND (id IN (SELECT job_id FROM user_saved)
+          AND (is_saved = 1
+               OR id IN (SELECT job_id FROM user_saved)
                OR COALESCE(last_seen_at, scraped_at) >= ?
                OR source LIKE '%pmis%'
                OR source LIKE '%portal%'
@@ -786,7 +787,8 @@ def purge_old_jobs(retention_days: int = 60, db_path: Optional[str] = None) -> i
     with get_conn(db_path) as conn:
         cursor = conn.execute("""
             DELETE FROM jobs
-            WHERE id NOT IN (SELECT job_id FROM user_saved)
+            WHERE is_saved = 0
+              AND id NOT IN (SELECT job_id FROM user_saved)
               AND COALESCE(last_seen_at, scraped_at) < ?
               AND source NOT LIKE '%pmis%'
               AND source NOT LIKE '%portal%'
@@ -808,7 +810,7 @@ def get_all_jobs(
         return [dict(r) for r in rows]
 
 
-def get_saved_jobs(user_id: int, db_path: Optional[str] = None) -> list[dict]:
+def get_saved_jobs(user_id: int = 1, db_path: Optional[str] = None) -> list[dict]:
     with get_conn(db_path) as conn:
         rows = conn.execute(
             "SELECT j.* FROM jobs j JOIN user_saved s ON s.job_id=j.id WHERE s.user_id=? ORDER BY j.match_score DESC",
@@ -832,7 +834,7 @@ def mark_notified(job_ids: list, db_path: Optional[str] = None) -> None:
 
 
 
-def toggle_saved(job_id: int, user_id: int, db_path: Optional[str] = None) -> bool:
+def toggle_saved(job_id: int, user_id: int = 1, db_path: Optional[str] = None) -> bool:
     """
     Toggle saved state in user_saved for the specific user_id.
     Returns True if now saved, False if removed.
@@ -909,7 +911,7 @@ def get_stats(user_id: Optional[int] = None, db_path: Optional[str] = None) -> d
 
 
 # ── Application Tracker CRUD ──────────────────────────────────────────────────
-def get_tracker_entries(user_id: int, db_path: Optional[str] = None) -> list[dict]:
+def get_tracker_entries(user_id: int = 1, db_path: Optional[str] = None) -> list[dict]:
     with get_conn(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM app_tracker WHERE user_id=? ORDER BY updated_at DESC",
@@ -918,8 +920,9 @@ def get_tracker_entries(user_id: int, db_path: Optional[str] = None) -> list[dic
         return [dict(r) for r in rows]
 
 
-def add_tracker_entry(company: str, role: str, user_id: int, url: str = "",
+def add_tracker_entry(company: str, role: str, url: str = "",
                       stage: str = "Applied", note: str = "",
+                      user_id: int = 1,
                       db_path: Optional[str] = None) -> int:
     with get_conn(db_path) as conn:
         cur = conn.execute(
@@ -929,7 +932,7 @@ def add_tracker_entry(company: str, role: str, user_id: int, url: str = "",
         return cur.lastrowid
 
 
-def update_tracker_stage(entry_id: int, stage: str, user_id: int, db_path: Optional[str] = None) -> bool:
+def update_tracker_stage(entry_id: int, stage: str, user_id: int = 1, db_path: Optional[str] = None) -> bool:
     with get_conn(db_path) as conn:
         cur = conn.execute(
             "UPDATE app_tracker SET stage=?, updated_at=datetime('now') WHERE id=? AND user_id=?",
@@ -938,7 +941,7 @@ def update_tracker_stage(entry_id: int, stage: str, user_id: int, db_path: Optio
         return (cur.rowcount or 0) > 0
 
 
-def delete_tracker_entry(entry_id: int, user_id: int, db_path: Optional[str] = None) -> bool:
+def delete_tracker_entry(entry_id: int, user_id: int = 1, db_path: Optional[str] = None) -> bool:
     with get_conn(db_path) as conn:
         cur = conn.execute("DELETE FROM app_tracker WHERE id=? AND user_id=?", (entry_id, user_id))
         return (cur.rowcount or 0) > 0
@@ -953,7 +956,7 @@ def update_match_scores(scores: dict[int, float], db_path: Optional[str] = None)
         )
 
 
-def record_feedback(job_id: str, action: str, user_id: int, db_path: Optional[str] = None) -> bool:
+def record_feedback(job_id: str, action: str, user_id: int = 1, db_path: Optional[str] = None) -> bool:
     """
     Record user feedback action ('save', 'hide', 'apply') for a job for a specific user.
     """
@@ -968,7 +971,7 @@ def record_feedback(job_id: str, action: str, user_id: int, db_path: Optional[st
         return True
 
 
-def unhide_job(job_id_or_pk: Union[int, str], user_id: int, db_path: Optional[str] = None) -> bool:
+def unhide_job(job_id_or_pk: Union[int, str], user_id: int = 1, db_path: Optional[str] = None) -> bool:
     """
     Remove hide feedback entries for a given job ID or primary key for a specific user.
     """
@@ -982,7 +985,7 @@ def unhide_job(job_id_or_pk: Union[int, str], user_id: int, db_path: Optional[st
 
 
 
-def get_feedback_rows(user_id: int, db_path: Optional[str] = None) -> list[dict]:
+def get_feedback_rows(user_id: int = 1, db_path: Optional[str] = None) -> list[dict]:
     """
     Retrieve all feedback rows for a specific user, enriched with job company, tags, and title.
     """
