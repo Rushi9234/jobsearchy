@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, send_from_directory, send_file
 from werkzeug.utils import secure_filename
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -79,6 +80,7 @@ scrape_open_jobs   = _safe_import('scrape_open_jobs',   'scrapers.open_jobs_scra
 from notifiers.email_notifier import send_daily_digest
 
 app = Flask(__name__, static_folder="static", template_folder="static")
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # S6: 5MB maximum file upload
 
 
@@ -135,14 +137,19 @@ _llm_requests_by_ip = {}  # ip -> list of float timestamps
 
 def check_llm_rate_limit():
     """
-    S7 Helper: Enforce 10 requests/minute per IP across all LLM endpoints.
+    S7/P0-9 Helper: Enforce 10 requests/minute per IP across all LLM endpoints.
+    Uses request.remote_addr directly (trusted via ProxyFix) to prevent header spoofing.
+    Prunes inactive IPs when registry exceeds 5000 entries to prevent memory exhaustion.
     Returns 429 response if exceeded, else None.
     """
-    ip = request.headers.get("X-Forwarded-For", request.remote_addr) or "unknown"
-    if "," in ip:
-        ip = ip.split(",")[0].strip()
+    ip = request.remote_addr or "unknown"
     now = time.time()
     with _llm_rate_limit_lock:
+        if len(_llm_requests_by_ip) > 5000:
+            stale_ips = [k for k, ts in _llm_requests_by_ip.items() if not ts or (now - ts[-1] >= 60)]
+            for k in stale_ips:
+                del _llm_requests_by_ip[k]
+
         timestamps = _llm_requests_by_ip.setdefault(ip, [])
         _llm_requests_by_ip[ip] = [t for t in timestamps if now - t < 60]
         if len(_llm_requests_by_ip[ip]) >= 10:

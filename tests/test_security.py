@@ -321,6 +321,24 @@ class TestSecurityS7(unittest.TestCase):
         self.assertEqual(res_11.status_code, 429)
         self.assertEqual(res_11.get_json().get("ok"), False)
 
+    @patch("web_portal.generate_joby_reply", return_value={"reply": "Mock reply", "model": "mock", "status": "success"})
+    def test_llm_rate_limiter_pruning(self, mock_joby):
+        import web_portal
+        import time
+        headers = {"X-Admin-Token": "test-secret-token-12345"}
+        old_time = time.time() - 100
+        with web_portal._llm_rate_limit_lock:
+            web_portal._llm_requests_by_ip.clear()
+            for i in range(5005):
+                web_portal._llm_requests_by_ip[f"10.0.0.{i}"] = [old_time]
+
+        # Making a request should trigger pruning down to only the active request IP
+        res = self.client.post("/api/joby-chat", json={"message": "hello"}, headers=headers)
+        self.assertEqual(res.status_code, 200)
+        with web_portal._llm_rate_limit_lock:
+            self.assertLessEqual(len(web_portal._llm_requests_by_ip), 5)
+
+
 
 class TestSecurityS8(unittest.TestCase):
 
