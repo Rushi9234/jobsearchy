@@ -221,9 +221,11 @@ class TestPhase2Backend(unittest.TestCase):
 
     def test_hidden_is_per_user(self):
         """P0-2a: User 1 hiding a job does not hide it for User 2 in get_jobs_filtered."""
+        from datetime import datetime
+        now_str = datetime.now().isoformat()
         with db.get_conn() as conn:
             conn.execute("INSERT OR IGNORE INTO users (id, token) VALUES (1, 'user-1'), (2, 'user-2')")
-            c = conn.execute("INSERT INTO jobs (job_id, source, title, url, scraped_at, match_score) VALUES ('jh1', 'src', 'HideMe', 'http://h', '2026-01-01', 50.0)")
+            c = conn.execute("INSERT INTO jobs (job_id, source, title, url, scraped_at, match_score) VALUES ('jh1', 'src', 'HideMe', 'http://h', ?, 50.0)", (now_str,))
             job_id = c.lastrowid
 
         # User 1 hides the job
