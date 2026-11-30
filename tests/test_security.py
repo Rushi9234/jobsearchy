@@ -147,6 +147,10 @@ class TestSecurityS2(unittest.TestCase):
         self.assertEqual(res.status_code, 401)
 
         # 2. Correct X-Admin-Token -> 200 or 202
+        import web_portal
+        with web_portal._pipeline_lock:
+            web_portal.pipeline_status = {"running": False, "message": "Idle", "progress": 0}
+
         res_auth = self.client.post(
             "/api/run-pipeline",
             headers={"X-Admin-Token": "test-secret-token-12345"}
