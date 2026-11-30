@@ -12,6 +12,8 @@ from typing import Optional
 import requests
 from bs4 import BeautifulSoup
 
+from utils.dates import parse_relative_date
+
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://internshala.com"
@@ -111,6 +113,16 @@ def _parse_html_cards(html: str) -> list[dict]:
             skill_els = card.select(".round_tabs") or card.select(".skill-tag")
             tags = [el.get_text(strip=True).lower() for el in skill_els if el.get_text(strip=True)]
 
+            # Posted date / status
+            status_el = (
+                card.select_one(".status-container")
+                or card.select_one(".posted_by_container")
+                or card.select_one(".status")
+                or card.select_one(".posted-time")
+                or card.select_one(".success_and_early_applicant")
+            )
+            posted_at = parse_relative_date(status_el.get_text(strip=True)) if status_el else None
+
             jobs.append({
                 "job_id":     _job_id(url),
                 "source":     "internshala",
@@ -123,6 +135,7 @@ def _parse_html_cards(html: str) -> list[dict]:
                 "tags":       tags,
                 "description": description,
                 "scraped_at": datetime.now().isoformat(),
+                "posted_at":  posted_at,
             })
 
         except Exception as e:

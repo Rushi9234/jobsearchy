@@ -14,6 +14,8 @@ from typing import Optional
 import requests
 from bs4 import BeautifulSoup
 
+from utils.dates import parse_relative_date
+
 logger = logging.getLogger(__name__)
 
 HEADERS = {
@@ -104,6 +106,16 @@ def scrape_linkedin(
                         continue
 
                     url = link_el["href"].split("?")[0]   # strip tracking params
+                    time_el = (
+                        card.select_one("time")
+                        or card.select_one(".job-search-card__listdate")
+                        or card.select_one(".job-search-card__listdate--new")
+                    )
+                    posted_at = None
+                    if time_el:
+                        raw_date = time_el.get("datetime") or time_el.get_text(strip=True)
+                        posted_at = parse_relative_date(raw_date)
+
                     job = {
                         "job_id":     _job_id("linkedin", url),
                         "source":     "linkedin",
@@ -116,6 +128,7 @@ def scrape_linkedin(
                         "tags":       [keyword.lower()],
                         "description": "",
                         "scraped_at": datetime.now().isoformat(),
+                        "posted_at":  posted_at,
                     }
                     all_jobs.setdefault(job["job_id"], job)
                 except Exception as e:
@@ -161,6 +174,8 @@ def scrape_unstop(
                     url     = f"https://unstop.com/{item.get('public_url', '')}"
                     tags    = [t.get("name", "") for t in item.get("skills", [])]
                     stipend = item.get("prize_money") or item.get("stipend_range")
+                    raw_posted = item.get("published_at") or item.get("created_at") or item.get("start_date")
+                    posted_at = parse_relative_date(str(raw_posted)) if raw_posted else None
 
                     job = {
                         "job_id":      _job_id("unstop", url),
@@ -174,6 +189,7 @@ def scrape_unstop(
                         "tags":        [t.lower() for t in tags if t],
                         "description": item.get("short_description", "")[:1500],
                         "scraped_at":  datetime.now().isoformat(),
+                        "posted_at":   posted_at,
                     }
                     all_jobs.setdefault(job["job_id"], job)
 
