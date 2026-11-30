@@ -130,6 +130,11 @@ def run_pipeline(
     # ── Step 2: Load user profile ─────────────────────────────────────────────
     profile = load_profile()
     if not profile:
+        from database.db import get_all_user_profiles
+        db_profiles = get_all_user_profiles(limit=1)
+        if db_profiles:
+            profile = db_profiles[0][1]
+    if not profile:
         logger.error("No profile found. Run with --parse-resume <file.pdf> first.")
         return {"error": "no_profile"}
 

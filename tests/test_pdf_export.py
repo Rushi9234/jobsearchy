@@ -77,18 +77,18 @@ class TestPDFExport(unittest.TestCase):
         # Should encode to latin-1 cleanly
         sanitized.encode("latin-1")
 
-    def test_export_pdf_route_requires_admin(self):
-        """GET /api/export-digest-pdf without admin token returns 401."""
-        resp = self.client.get("/api/export-digest-pdf")
+    def test_export_pdf_route_requires_user_token(self):
+        """GET /api/export-digest-pdf without user token returns 401."""
+        client = app.test_client()
+        client.environ_base.pop("HTTP_X_USER_TOKEN", None)
+        resp = client.get("/api/export-digest-pdf")
         self.assertEqual(resp.status_code, 401)
-        data = resp.get_json()
-        self.assertFalse(data.get("ok", True))
 
-    def test_export_pdf_route_success_with_admin(self):
-        """GET /api/export-digest-pdf with valid admin token returns PDF."""
+    def test_export_pdf_route_success_with_user_token(self):
+        """GET /api/export-digest-pdf with valid user token returns PDF."""
         resp = self.client.get(
             "/api/export-digest-pdf",
-            headers={"X-Admin-Token": "test-token-xyz"},
+            headers={"X-User-Token": "test-user-token-1234567"},
         )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.content_type, "application/pdf")

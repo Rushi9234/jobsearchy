@@ -346,6 +346,26 @@ def get_user_profile(user_id: int, db_path: Optional[str] = None) -> Optional[di
         return None
 
 
+def get_all_user_profiles(limit: int = 50, db_path: Optional[str] = None) -> list[tuple[int, dict]]:
+    """Retrieves all user profiles up to limit ordered by updated_at DESC."""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT user_id, data_json FROM profiles ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        results = []
+        for r in rows:
+            uid, data_str = r[0], r[1]
+            if data_str:
+                try:
+                    p = json.loads(data_str)
+                    if isinstance(p, dict):
+                        results.append((uid, p))
+                except Exception:
+                    pass
+        return results
+
+
 def save_user_job_score(
     user_id: int,
     job_id: str,

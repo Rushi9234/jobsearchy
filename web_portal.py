@@ -37,7 +37,7 @@ from database.db import (
     toggle_saved, get_stats, insert_job, is_seen, mark_seen, log_scrape,
     get_tracker_entries, add_tracker_entry, update_tracker_stage, delete_tracker_entry,
     get_job_by_id, safe_int, record_feedback, unhide_job,
-    get_or_create_user, save_user_profile, get_user_profile,
+    get_or_create_user, save_user_profile, get_user_profile, get_all_user_profiles,
     save_user_job_score, get_user_job_score, save_user_job_scores_batch, get_user_job_scores_map
 )
 from scrapers.internshala_scraper import scrape as scrape_internshala
@@ -595,16 +595,26 @@ def run_pipeline_thread(days=7):
     run_id = str(uuid.uuid4())
     threading.Thread(target=_pipeline_watchdog, args=(run_id, 600.0), daemon=True).start()
 
-    pipeline_status = {"run_id": run_id, "running": True, "message": "Loading profile...", "progress": 5}
+    pipeline_status = {"run_id": run_id, "running": True, "message": "Loading profiles...", "progress": 5}
     try:
-        profile = _get_active_profile()
-        if not profile:
+        profiles = get_all_user_profiles()
+        if not profiles:
+            legacy = _get_active_profile()
+            profiles = [(_get_current_user()["id"], legacy)] if legacy else []
+        if not profiles:
             pipeline_status = {"run_id": run_id, "running": False, "message": "Upload resume first!", "progress": 0}
             return
 
-        # PERSONALIZED keywords from user's actual skills + domain
-        keywords = _build_personalized_keywords(profile, max_keywords=6)
-        print(f"[Pipeline] Using personalized keywords: {keywords}")
+        # Union keywords across all uploaded profiles (cap at 12)
+        keywords = []
+        for _uid, _p in profiles:
+            for k in _build_personalized_keywords(_p, max_keywords=4):
+                if k not in keywords:
+                    keywords.append(k)
+        keywords = keywords[:12]
+        if not keywords:
+            keywords = ["software engineer", "developer", "intern"]
+        print(f"[Pipeline] Using personalized keywords for {len(profiles)} user(s): {keywords}")
 
         pipeline_status["message"]  = f"Scraping 8 sources with: {', '.join(keywords[:3])}..."
         pipeline_status["progress"] = 15
@@ -668,7 +678,8 @@ def run_pipeline_thread(days=7):
 
         pipeline_status["message"]  = f"AI scoring + coverage for {len(accepted)} jobs..."
         pipeline_status["progress"] = 75
-        result = batch_score_and_coverage(dict(profile), accepted)
+        primary_profile = profiles[0][1]
+        result = batch_score_and_coverage(dict(primary_profile), accepted)
         scored_jobs = result if (result and isinstance(result[0], dict)) else [
             {**job, "score": round(float(s), 2)} for job, s in zip(accepted, result)
         ]
@@ -689,6 +700,23 @@ def run_pipeline_thread(days=7):
                 insert_job(job)
                 mark_seen(job_id, source)
                 new_count += 1
+
+        # Per-user scores saved to job_scores for each user profile
+        for uid, u_profile in profiles:
+            try:
+                u_scored = batch_score(u_profile, accepted)
+                score_rows = [
+                    (
+                        str(j.get("job_id") or j.get("id")),
+                        float(j.get("match_score", j.get("score", 0))),
+                        j.get("breakdown")
+                    )
+                    for j in u_scored
+                    if (j.get("job_id") or j.get("id"))
+                ]
+                save_user_job_scores_batch(uid, score_rows)
+            except Exception as e:
+                logger.warning(f"[Pipeline] Failed to score/save for user {uid}: {e}")
 
         sources_with_hits = len([v for v in scraper_results.values() if v > 0])
         pipeline_status = {
@@ -987,9 +1015,11 @@ def get_jobs():
     user = _get_current_user()
     profile = _get_active_profile(user["id"])
     try:
-        user_scores = get_user_job_scores_map(user["id"], [str(j.get("id")) for j in jobs if j.get("id") is not None])
+        query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
+        query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
+        user_scores = get_user_job_scores_map(user["id"], query_ids)
         for j in jobs:
-            us = user_scores.get(str(j.get("id")))
+            us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
             if us is not None:
                 j["score"] = us["score"]
                 j["match_score"] = us["score"]
@@ -1278,8 +1308,20 @@ def get_top():
     uid = _get_current_user()["id"]
     jobs = get_top_jobs(limit=limit)
     saved_ids = {r["id"] for r in get_saved_jobs(uid)}
+    query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
+    query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
+    try:
+        user_scores = get_user_job_scores_map(uid, query_ids)
+        for j in jobs:
+            us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
+            if us is not None:
+                j["score"] = us["score"]
+                j["match_score"] = us["score"]
+    except Exception as e:
+        logger.warning("[api/jobs/top] per-user score overlay failed: %s", e)
     for j in jobs:
         j["is_saved"] = 1 if j.get("id") in saved_ids else 0
+    jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
     return jsonify(jobs)
 
 
@@ -1425,15 +1467,26 @@ def send_digest():
 @app.route("/api/export-digest-pdf", methods=["GET"])
 def export_digest_pdf():
     """Generate a professional PDF digest of top job matches."""
-    err = require_admin()
-    if err:
-        return err
-
     try:
         from utils.pdf_generator import generate_digest_pdf
 
+        uid = _get_current_user()["id"]
         days_param = request.args.get("days")
         jobs = get_top_jobs(limit=100)
+
+        query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
+        query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
+        try:
+            user_scores = get_user_job_scores_map(uid, query_ids)
+            for j in jobs:
+                us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
+                if us is not None:
+                    j["score"] = us["score"]
+                    j["match_score"] = us["score"]
+        except Exception:
+            pass
+
+        jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
 
         if days_param is not None:
             try:
@@ -1458,7 +1511,7 @@ def export_digest_pdf():
         else:
             jobs = jobs[:50]
 
-        profile_data = _get_active_profile()
+        profile_data = _get_active_profile(uid) or {}
         user_name = profile_data.get("name", "there")
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
                      flatten_skills(profile_data.get("skills", []))

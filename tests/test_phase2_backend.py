@@ -11,6 +11,8 @@ Covers:
 import os
 import sys
 import unittest
+import uuid
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -292,6 +294,72 @@ class TestPhase2Backend(unittest.TestCase):
             # Check user_saved has the saved job for default user
             row_sv = conn.execute("SELECT user_id FROM user_saved WHERE user_id=?", (default_id,)).fetchall()
             self.assertTrue(len(row_sv) > 0)
+
+    def test_get_all_user_profiles_returns_only_users_with_profiles(self):
+        token_a = f"profile-usr-a-{uuid.uuid4().hex[:12]}"
+        token_b = f"profile-usr-b-{uuid.uuid4().hex[:12]}"
+        user_a = db.get_or_create_user(token_a)
+        user_b = db.get_or_create_user(token_b)
+
+        prof_a = {"name": "Candidate A", "skills": ["python", "flask"], "education": [{"degree": "B.Tech"}]}
+        db.save_user_profile(user_a["id"], prof_a)
+
+        profiles = db.get_all_user_profiles(limit=50)
+        uids = [u for u, _ in profiles]
+        self.assertIn(user_a["id"], uids)
+        self.assertNotIn(user_b["id"], uids)
+
+        # Confirm data loaded matches
+        loaded = next(p for u, p in profiles if u == user_a["id"])
+        self.assertEqual(loaded["name"], "Candidate A")
+
+    def test_pipeline_runs_with_real_user_profiles(self):
+        import web_portal
+        from unittest.mock import patch
+
+        token_c = f"pipe-user-c-{uuid.uuid4().hex[:12]}"
+        user_c = db.get_or_create_user(token_c)
+        prof_c = {
+            "name": "Pipeline Tester",
+            "skills": ["python", "fastapi"],
+            "education": [{"degree": "B.Tech"}],
+            "year_of_study": 4
+        }
+        db.save_user_profile(user_c["id"], prof_c)
+
+        mock_job = {
+            "job_id": f"test_pipe_job_{uuid.uuid4().hex[:8]}",
+            "source": "internshala",
+            "title": "Python Backend Intern",
+            "company": "Tech Corp",
+            "location": "Remote",
+            "duration": "3 months",
+            "stipend": "15000",
+            "url": "https://example.com/pipe1",
+            "tags": ["python", "fastapi"],
+            "description": "Looking for python fastapi intern candidate with B.Tech background",
+            "scraped_at": datetime.now().isoformat(),
+        }
+
+        def mock_run_scraper_fn(name, fn, kw, jtype, days):
+            if name == "Internshala":
+                j = dict(mock_job)
+                j["job_type"] = jtype
+                return [j]
+            return []
+
+        with patch("web_portal._run_scraper", side_effect=mock_run_scraper_fn):
+            web_portal.run_pipeline_thread(days=7)
+
+        # Status must not be "Upload resume first!"
+        self.assertFalse(web_portal.pipeline_status.get("running"))
+        self.assertEqual(web_portal.pipeline_status.get("progress"), 100)
+        self.assertNotIn("Upload resume first", web_portal.pipeline_status.get("message", ""))
+
+        # Per-user scores for user_c must be persisted
+        score_record = db.get_user_job_score(user_c["id"], mock_job["job_id"])
+        self.assertIsNotNone(score_record)
+        self.assertGreater(score_record["score"], 0)
 
 
 if __name__ == "__main__":
