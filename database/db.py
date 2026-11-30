@@ -8,6 +8,7 @@ import os
 import sqlite3
 import json
 import logging
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -95,11 +96,14 @@ class LibsqlCursorWrapper:
     def _wrap_row(self, row):
         if row is None:
             return None
-        desc = self._cursor.description
-        if not desc:
+        try:
+            desc = getattr(self._cursor, "description", None)
+            if not desc:
+                return row
+            cols = [str(col[0]) if col and col[0] is not None else f"col_{i}" for i, col in enumerate(desc)]
+            return LibsqlRow(cols, row)
+        except Exception:
             return row
-        cols = [col[0] for col in desc]
-        return LibsqlRow(cols, row)
 
     def fetchone(self):
         row = self._cursor.fetchone()
@@ -109,24 +113,34 @@ class LibsqlCursorWrapper:
         rows = self._cursor.fetchall()
         if not rows:
             return []
-        desc = self._cursor.description
-        if not desc:
+        try:
+            desc = getattr(self._cursor, "description", None)
+            if not desc:
+                return rows
+            cols = [str(col[0]) if col and col[0] is not None else f"col_{i}" for i, col in enumerate(desc)]
+            return [LibsqlRow(cols, r) for r in rows]
+        except Exception:
             return rows
-        cols = [col[0] for col in desc]
-        return [LibsqlRow(cols, r) for r in rows]
 
     def fetchmany(self, size=None):
         rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
         if not rows:
             return []
-        desc = self._cursor.description
-        if not desc:
+        try:
+            desc = getattr(self._cursor, "description", None)
+            if not desc:
+                return rows
+            cols = [str(col[0]) if col and col[0] is not None else f"col_{i}" for i, col in enumerate(desc)]
+            return [LibsqlRow(cols, r) for r in rows]
+        except Exception:
             return rows
-        cols = [col[0] for col in desc]
-        return [LibsqlRow(cols, r) for r in rows]
 
     def close(self):
-        return self._cursor.close()
+        try:
+            if hasattr(self._cursor, "close"):
+                self._cursor.close()
+        except Exception:
+            pass
 
     def __enter__(self):
         return self
