@@ -25,25 +25,25 @@
 
 ## 🎯 Key Capabilities
 
-- **⚡ Multi-Engine Scraping Fleet (8 Platforms in Parallel):**
-  Scrapes active listings across Internshala, LinkedIn, Unstop, Devfolio, HackerEarth, OpenJobs (Jobicy/Arbeitnow), verified Government portals (AICTE, ISRO, DRDO, IITs, NITI Aayog), and the official Prime Minister Internship Scheme (PMIS) — with inactive adapters for Naukri and Wellfound preserved.
+- **⚡ Multi-Engine Scraping Fleet (Active Platforms in Parallel):**
+  Scrapes active listings across Internshala, LinkedIn, Unstop, Devfolio, HackerEarth, OpenJobs (Jobicy/Arbeitnow), curated Government portals (AICTE, ISRO, DRDO, IITs, NITI Aayog), and the official Prime Minister Internship Scheme (PMIS) — with feature flags for rate-limited platforms.
 
 - **📅 Real-Time Search Range Slider & Days Filter:**
   Adjust search window seamlessly (`Today`, `3d`, `7d`, `15d`, `30d`) from the drawer slider or top filter pills. Only listings within your requested range are displayed and emailed.
-- **🏛️ 100% Verified Government Opportunities:**
-  Strict validation ensures only official government bodies, national labs, IIT research programs (SURGE, SPARK), and ministry schemes (PMIS) appear in the Government category—zero private company leakage.
+- **🏛️ Curated Government & Research Opportunities:**
+  Strict domain validation ensures only official government bodies, national labs, IIT research programs (SURGE, SPARK), and ministry schemes (PMIS) appear in the Government category—preventing private company leakage.
 - **🟢 Freshness Badges:**
-  Every listing shows a visual freshness indicator (`🟢 Today`, `🔵 2d ago`, `🟡 5d ago`) calculated dynamically.
-- **🎯 AI Matching & Skill Coverage Scoring (0–100):**
-  Hybrid TF-IDF semantic matching + skill coverage breakdown calculating exact match percentage, matched skills, and skill gaps for every position.
+  Every listing shows a visual freshness indicator (`🟢 Today`, `🔵 2d ago`, `🟡 5d ago`) calculated dynamically from scraped or relative posted dates.
+- **🎯 Hybrid Skill & Keyword Matching Engine (0–100):**
+  Combines weighted technical skill vocabulary matching, TF-IDF keyword vector similarity, and skill coverage breakdown calculating exact match percentage, matched skills, and skill gaps for every position.
 - **🧭 Career GPS Matrix:**
   AI-powered career path recommendation engine mapping your extracted profile to high-trajectory roles, readiness ratings, and personalized 7-day action plans.
 - **🤖 Joby AI Copilot:**
   Built-in conversational career assistant ready to answer questions about specific postings, skills to learn, interview preparation, and application strategy.
 - **🎨 3 Designer Themes:**
   Switch in 1 click between **Classic**, **Obsidian Dark**, and **Porcelain Light**.
-- **📨 Multi-Channel Alerts:**
-  Personalized HTML email digests (via Resend HTTPS REST API or Gmail SMTP) + WhatsApp deep link + Telegram alerts.
+- **📨 Multi-Channel Alerts & PDF Exports:**
+  Personalized HTML email digests (via Resend HTTPS REST API or Gmail SMTP) + WhatsApp deep link + downloadable PDF digest.
 
 ---
 
@@ -87,6 +87,8 @@ Rich HTML email with top scoring opportunities, skill gap advisory, and direct 1
 
 ## ⚙️ How the Pipeline Works
 
+Automated scans run 4 times daily (08:00, 14:00, 20:00, 02:00 IST) via GitHub Actions cron, with on-demand execution available for authorized administrators.
+
 ```
 Resume (PDF/DOCX) or ⚡ Demo Profile
          │
@@ -94,7 +96,7 @@ Resume (PDF/DOCX) or ⚡ Demo Profile
 [Resume Parser] ───► profile.json (Skills, Education, Experience)
          │
          ▼
-[Parallel Scraping Engine] ───► 8 active platforms (LinkedIn, Internshala, PMIS, Unstop, Devfolio, HackerEarth, OpenJobs, Govt)
+[Parallel Scraping Engine] ───► Active platforms (LinkedIn, Internshala, PMIS, Unstop, Devfolio, HackerEarth, OpenJobs, Govt)
          │                      (Filtered by active Search Range: Today / 7d / 30d)
          ▼
 [Strict Classification & Anti-Spam] ───► Discards spam, validates real govt entities
@@ -104,6 +106,7 @@ Resume (PDF/DOCX) or ⚡ Demo Profile
          │
          ├──► Dashboard UI (Real-time reactivity + Arc Gauges)
          ├──► WhatsApp 1-Tap Share
+         ├──► PDF Digest Export
          └──► Email Digest (Resend API / SMTP)
 ```
 
@@ -163,7 +166,7 @@ docker run -p 5000:5000 --env-file searchy.env jobsearchy
 
 ## 🧪 Testing
 
-JobSearchy comes with a comprehensive automated test suite (135+ tests) covering security, endpoints, parsers, scrapers, and AI matching:
+JobSearchy comes with a comprehensive automated test suite (185+ tests) covering security, endpoints, parsers, scrapers, multi-user isolation, and AI matching:
 
 ```bash
 # Run pytest suite (excluding live network scrapers)
