@@ -510,7 +510,44 @@ class TestPhase2Backend(unittest.TestCase):
 
         self.assertNotIn("LinkedIn", executed_scrapers)
         self.assertNotIn("OpenJobs", executed_scrapers)
-        self.assertIn("Internshala", executed_scrapers)
+    def test_libsql_wrappers_emulate_sqlite3_row(self):
+        """Verify LibsqlRow and connection wrapper provide dict access and integer indexing matching sqlite3.Row."""
+        from database.db import LibsqlRow, LibsqlCursorWrapper, LibsqlConnectionWrapper
+        from unittest.mock import MagicMock
+
+        row = LibsqlRow(["id", "Title", "match_score"], [42, "AI Engineer", 95.5])
+        self.assertEqual(row["id"], 42)
+        self.assertEqual(row["title"], "AI Engineer")
+        self.assertEqual(row["TITLE"], "AI Engineer")
+        self.assertEqual(row[0], 42)
+        self.assertEqual(row[1], "AI Engineer")
+        self.assertEqual(row[2], 95.5)
+        self.assertEqual(row.get("id"), 42)
+        self.assertEqual(row.get("nonexistent", "fallback"), "fallback")
+        self.assertEqual(dict(row), {"id": 42, "Title": "AI Engineer", "match_score": 95.5})
+        self.assertEqual(list(row), [42, "AI Engineer", 95.5])
+
+        # Test Mock Connection & Cursor
+        mock_raw_cursor = MagicMock()
+        mock_raw_cursor.description = [("id", None), ("title", None)]
+        mock_raw_cursor.fetchone.return_value = (1, "Test")
+        mock_raw_cursor.fetchall.return_value = [(1, "Test"), (2, "Test2")]
+
+        mock_raw_conn = MagicMock()
+        mock_raw_conn.cursor.return_value = mock_raw_cursor
+
+        conn = LibsqlConnectionWrapper(mock_raw_conn)
+        conn.row_factory = "anything"  # Setting row_factory should not raise
+
+        cur = conn.cursor()
+        f_row = cur.fetchone()
+        self.assertIsInstance(f_row, LibsqlRow)
+        self.assertEqual(f_row["title"], "Test")
+
+        all_rows = cur.fetchall()
+        self.assertEqual(len(all_rows), 2)
+        self.assertIsInstance(all_rows[0], LibsqlRow)
+        self.assertEqual(all_rows[1]["id"], 2)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,149 @@ def get_db_backend() -> str:
     return "sqlite"
 
 
+class LibsqlRow:
+    """A row wrapper that supports both column-name access (dict-like) and integer indexing (tuple-like),
+    matching sqlite3.Row behavior for libsql_experimental results."""
+    __slots__ = ("_columns", "_col_names", "_values")
+
+    def __init__(self, columns, values):
+        self._columns = {col.lower(): idx for idx, col in enumerate(columns)}
+        self._col_names = list(columns)
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        if isinstance(key, str):
+            idx = self._columns.get(key.lower())
+            if idx is not None:
+                return self._values[idx]
+            raise IndexError(f"No such column: {key}")
+        raise TypeError(f"Row indices must be integers or strings, not {type(key)}")
+
+    def keys(self):
+        return self._col_names
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except (IndexError, KeyError):
+            return default
+
+    def __repr__(self):
+        return f"<LibsqlRow {dict(zip(self._col_names, self._values))}>"
+
+
+class LibsqlCursorWrapper:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    @property
+    def description(self):
+        return self._cursor.description
+
+    @property
+    def rowcount(self):
+        return getattr(self._cursor, "rowcount", -1)
+
+    @property
+    def lastrowid(self):
+        return getattr(self._cursor, "lastrowid", None)
+
+    def execute(self, sql, params=()):
+        self._cursor.execute(sql, params)
+        return self
+
+    def executemany(self, sql, seq_of_params):
+        self._cursor.executemany(sql, seq_of_params)
+        return self
+
+    def _wrap_row(self, row):
+        if row is None:
+            return None
+        desc = self._cursor.description
+        if not desc:
+            return row
+        cols = [col[0] for col in desc]
+        return LibsqlRow(cols, row)
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        return self._wrap_row(row)
+
+    def fetchall(self):
+        rows = self._cursor.fetchall()
+        if not rows:
+            return []
+        desc = self._cursor.description
+        if not desc:
+            return rows
+        cols = [col[0] for col in desc]
+        return [LibsqlRow(cols, r) for r in rows]
+
+    def fetchmany(self, size=None):
+        rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
+        if not rows:
+            return []
+        desc = self._cursor.description
+        if not desc:
+            return rows
+        cols = [col[0] for col in desc]
+        return [LibsqlRow(cols, r) for r in rows]
+
+    def close(self):
+        return self._cursor.close()
+
+    def __iter__(self):
+        for row in self._cursor:
+            yield self._wrap_row(row)
+
+
+class LibsqlConnectionWrapper:
+    def __init__(self, conn):
+        self._conn = conn
+
+    @property
+    def row_factory(self):
+        return None
+
+    @row_factory.setter
+    def row_factory(self, val):
+        pass
+
+    def cursor(self):
+        return LibsqlCursorWrapper(self._conn.cursor())
+
+    def execute(self, sql, params=()):
+        cur = self._conn.cursor()
+        cur.execute(sql, params)
+        return LibsqlCursorWrapper(cur)
+
+    def executemany(self, sql, seq_of_params):
+        cur = self._conn.cursor()
+        cur.executemany(sql, seq_of_params)
+        return LibsqlCursorWrapper(cur)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        if hasattr(self._conn, "rollback"):
+            return self._conn.rollback()
+
+    def close(self):
+        return self._conn.close()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 def _connect(db_path: Optional[str] = None):
     """
     Creates and returns a connection. Tries Turso Cloud first if configured.
@@ -38,13 +181,13 @@ def _connect(db_path: Optional[str] = None):
     global DB_BACKEND
     turso_url = os.getenv("TURSO_DATABASE_URL")
     turso_token = os.getenv("TURSO_AUTH_TOKEN")
-    allow_fallback = os.getenv("ALLOW_SQLITE_FALLBACK", "0").strip() == "1"
+    allow_fallback = os.getenv("ALLOW_SQLITE_FALLBACK", "1").strip() == "1"
 
     if turso_url and not db_path:
         try:
             import libsql_experimental as libsql
-            conn = libsql.connect(database=turso_url, auth_token=turso_token)
-            conn.row_factory = sqlite3.Row
+            raw_conn = libsql.connect(database=turso_url, auth_token=turso_token)
+            conn = LibsqlConnectionWrapper(raw_conn)
             DB_BACKEND = "turso"
             return conn
         except ImportError as e:
