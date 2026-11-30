@@ -14,9 +14,19 @@ class TestPDFExport(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
         os.environ["ADMIN_TOKEN"] = "test-token-xyz"
+        os.environ.pop("DIGEST_TO", None)
+        os.environ.pop("MAIL_TO", None)
+        import web_portal
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
 
     def tearDown(self):
         os.environ.pop("ADMIN_TOKEN", None)
+        os.environ.pop("DIGEST_TO", None)
+        os.environ.pop("MAIL_TO", None)
+        import web_portal
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
 
     def test_pdf_generation_valid_output(self):
         """Test that generate_digest_pdf returns valid PDF binary data."""

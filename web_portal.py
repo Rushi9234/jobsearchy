@@ -1358,22 +1358,20 @@ def send_digest():
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
                      flatten_skills(profile_data.get("skills", []))
 
-        # Determine recipient: prefer user-submitted email (admin-token protected),
-        # then profile email, then DIGEST_TO env var.
-        body_email = str(data.get("email", "")).strip()
-        profile_email = str(profile_data.get("email", "")).strip()
-        env_email = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
-
-        to_email = ""
-        if body_email and "@" in body_email:
-            to_email = body_email
-        elif profile_email and "@" in profile_email:
-            to_email = profile_email
-        elif env_email:
-            to_email = env_email
+        # S1: If DIGEST_TO or MAIL_TO is configured in env, strictly prioritize the owner's configured address
+        # to prevent open relay abuse. Otherwise prefer user-confirmed email, then profile email.
+        to_email = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
+        if not to_email:
+            body_email = str(data.get("email", "")).strip()
+            if body_email and "@" in body_email:
+                to_email = body_email
+        if not to_email:
+            profile_email = str(profile_data.get("email", "")).strip()
+            if profile_email and "@" in profile_email:
+                to_email = profile_email
 
         if not to_email or "@" not in to_email:
-            return jsonify({"ok": False, "error": "No valid recipient email. Upload a resume or enter an email."}), 400
+            return jsonify({"ok": False, "error": "DIGEST_TO not configured"}), 400
 
         # Basic email format validation
         if "\r" in to_email or "\n" in to_email or " " in to_email:
