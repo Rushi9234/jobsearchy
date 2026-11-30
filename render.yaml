@@ -16,7 +16,7 @@ services:
       - key: TURSO_AUTH_TOKEN
         sync: false
       - key: ALLOW_SQLITE_FALLBACK
-        value: "0"
+        value: "1"
       - key: RESEND_API_KEY
         sync: false
       - key: MAIL_FROM

@@ -16,6 +16,10 @@ jobs:
           APP_URL: ${{ secrets.APP_URL || 'https://jobsearchy.onrender.com' }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
         run: |
+          if [ -z "$ADMIN_TOKEN" ]; then
+            echo "::warning::ADMIN_TOKEN secret is not configured in GitHub repository secrets. Skipping scheduled pipeline trigger."
+            exit 0
+          fi
           echo "Triggering JobSearchy pipeline at $APP_URL..."
           curl -f -s -X POST "$APP_URL/api/run-pipeline" \
             -H "X-Admin-Token: $ADMIN_TOKEN" \
