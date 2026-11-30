@@ -8,7 +8,6 @@ searchy.db
 searchy.log
 uploads/
 *.pdf
-!JobSearchy_Senior_Engineering_Handbook.pdf
 
 # Virtual environments
 venv/
@@ -27,6 +26,9 @@ __pycache__/
 *_backup_*
 *.tmp
 *.swp
+build_hardening_pdf.py
+static/preview_*.html
+deploy/archive/
 
 # OS
 .DS_Store
@@ -35,5 +37,7 @@ Thumbs.db
 # Media / Promo / Local
 ad/
 screenshots/
+*.png
+*.jpg
 claude_checklist.txt
 evals/reports/

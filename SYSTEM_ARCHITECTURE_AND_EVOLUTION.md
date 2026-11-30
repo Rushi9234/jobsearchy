@@ -66,7 +66,7 @@ To permanently eliminate these bottlenecks without breaking live users, four eng
 
 ### 1. Replacement 1: Global Cloud SQLite (Turso / LibSQL)
 * **What We Replaced:** Local ephemeral `searchy.db`.
-* **New Option:** [Turso Cloud Database](https://turso.tech) (`libsql://jobsearchy-rushikedar40.aws-us-west-2.turso.io`).
+* **New Option:** [Turso Cloud Database](https://turso.tech) (`libsql://<your-database>.turso.io`).
 * **Implementation Details:**
   * Created all tables (`jobs`, `seen_jobs`, `notifications`, `scrape_logs`, `app_tracker`) and performance indexes on Turso.
   * Migrated all **5,712 active jobs** and **5,711 seen jobs** to the Turso cloud instance.

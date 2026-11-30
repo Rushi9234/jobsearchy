@@ -174,7 +174,6 @@ ADMIN_ONLY_PATHS = {
     "/api/run-pipeline",
     "/api/send-digest",
     "/api/pipeline-reset",
-    "/api/download-handbook",
 }
 PUBLIC_API_PATHS = {"/api/pipeline-status"}
 USER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -335,15 +334,6 @@ def serve_static(filename):
     if base in STATIC_ALLOWLIST and os.path.exists(os.path.join("static", filename)):
         return send_from_directory("static", filename)
     return jsonify({"error": "not found"}), 404
-
-
-@app.route("/api/download-handbook", methods=["GET"])
-def download_handbook():
-    """Serves the master Senior Engineering Handbook PDF."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "JobSearchy_Senior_Engineering_Handbook.pdf")
-    if os.path.exists(path):
-        return send_file(path, as_attachment=True, download_name="JobSearchy_Senior_Engineering_Handbook.pdf")
-    return jsonify({"error": "Handbook PDF not generated yet"}), 404
 
 
 # ── Upload resume ─────────────────────────────────────────────────────────────
