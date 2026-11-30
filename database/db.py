@@ -207,6 +207,10 @@ def _connect(db_path: Optional[str] = None):
             if turso_token:
                 connect_kwargs["auth_token"] = turso_token
             raw_conn = libsql.connect(database=turso_url, **connect_kwargs)
+            # Verify connectivity immediately so unreachable Turso or invalid credentials are caught here
+            test_cur = raw_conn.cursor()
+            test_cur.execute("SELECT 1")
+            test_cur.close()
             conn = LibsqlConnectionWrapper(raw_conn)
             DB_BACKEND = "turso"
             return conn
