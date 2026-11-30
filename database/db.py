@@ -67,6 +67,12 @@ def get_conn(db_path: Optional[str] = None) -> Generator[Any, None, None]:
 
 
 
+def _add_column_if_missing(conn, table: str, col: str, ddl: str) -> None:
+    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
 def init_db(db_path: Optional[str] = None) -> None:
     """Create all tables and indexes. Safe to call multiple times."""
     with get_conn(db_path) as conn:
@@ -238,6 +244,27 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_action ON feedback(action)")
         except Exception:
             pass
+
+        # P0-2a Multi-user per-user data migrations
+        _add_column_if_missing(conn, "app_tracker", "user_id", "INTEGER")
+        _add_column_if_missing(conn, "feedback", "user_id", "INTEGER")
+        conn.execute("""CREATE TABLE IF NOT EXISTS user_interactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL,
+            action TEXT NOT NULL, ts REAL NOT NULL, user_id INTEGER)""")
+        _add_column_if_missing(conn, "user_interactions", "user_id", "INTEGER")
+        conn.execute("""CREATE TABLE IF NOT EXISTS user_saved (
+            user_id INTEGER NOT NULL, job_id INTEGER NOT NULL,
+            saved_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (user_id, job_id))""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user ON feedback(user_id, action)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tracker_user ON app_tracker(user_id)")
+        # legacy rows (user_id NULL) belong to the owner = the 'default' user
+        conn.execute("INSERT OR IGNORE INTO users (token) VALUES ('default')")
+        conn.execute("""UPDATE app_tracker SET user_id=(SELECT id FROM users WHERE token='default')
+            WHERE user_id IS NULL""")
+        conn.execute("""UPDATE feedback SET user_id=(SELECT id FROM users WHERE token='default')
+            WHERE user_id IS NULL""")
+        conn.execute("""INSERT OR IGNORE INTO user_saved (user_id, job_id)
+            SELECT (SELECT id FROM users WHERE token='default'), id FROM jobs WHERE is_saved=1""")
     logger.info("Database initialized at %s", db_path or os.environ.get("SEARCHY_DB") or str(DB_PATH))
 
 
@@ -696,13 +723,14 @@ def get_jobs_filtered(
     limit: int = 200,
     offset: int = 0,
     include_hidden: bool = False,
+    user_id: Optional[int] = None,
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """
     High-performance indexed query filtering by date cutoff and match score at SQL level.
     Portals (PMIS, official government) are always preserved.
-    Excludes jobs unseen for >14 days unless is_saved = 1 or source is portal/pmis/static.
-    Excludes hidden jobs unless include_hidden is True.
+    Excludes jobs unseen for >14 days unless saved in user_saved or source is portal/pmis/static.
+    Excludes hidden jobs for the given user_id unless include_hidden is True.
     """
     from datetime import datetime, timedelta
 
@@ -710,7 +738,7 @@ def get_jobs_filtered(
     query = """
         SELECT * FROM jobs
         WHERE match_score >= ?
-          AND (is_saved = 1
+          AND (id IN (SELECT job_id FROM user_saved)
                OR COALESCE(last_seen_at, scraped_at) >= ?
                OR source LIKE '%pmis%'
                OR source LIKE '%portal%'
@@ -719,11 +747,17 @@ def get_jobs_filtered(
     params: list[Any] = [min_score, cutoff_14d]
 
     if not include_hidden:
-        query += """
-          AND CAST(id AS TEXT) NOT IN (SELECT job_id FROM feedback WHERE action = 'hide')
-          AND (job_id IS NULL OR job_id NOT IN (SELECT job_id FROM feedback WHERE action = 'hide'))
-        """
-
+        if user_id is not None:
+            query += """
+              AND CAST(id AS TEXT) NOT IN (SELECT job_id FROM feedback WHERE action = 'hide' AND user_id = ?)
+              AND (job_id IS NULL OR job_id NOT IN (SELECT job_id FROM feedback WHERE action = 'hide' AND user_id = ?))
+            """
+            params.extend([user_id, user_id])
+        else:
+            query += """
+              AND CAST(id AS TEXT) NOT IN (SELECT job_id FROM feedback WHERE action = 'hide')
+              AND (job_id IS NULL OR job_id NOT IN (SELECT job_id FROM feedback WHERE action = 'hide'))
+            """
 
     if days is not None and days > 0:
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
@@ -752,7 +786,7 @@ def purge_old_jobs(retention_days: int = 60, db_path: Optional[str] = None) -> i
     with get_conn(db_path) as conn:
         cursor = conn.execute("""
             DELETE FROM jobs
-            WHERE is_saved = 0
+            WHERE id NOT IN (SELECT job_id FROM user_saved)
               AND COALESCE(last_seen_at, scraped_at) < ?
               AND source NOT LIKE '%pmis%'
               AND source NOT LIKE '%portal%'
@@ -774,10 +808,11 @@ def get_all_jobs(
         return [dict(r) for r in rows]
 
 
-def get_saved_jobs(db_path: Optional[str] = None) -> list[dict]:
+def get_saved_jobs(user_id: int, db_path: Optional[str] = None) -> list[dict]:
     with get_conn(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM jobs WHERE is_saved=1 ORDER BY match_score DESC"
+            "SELECT j.* FROM jobs j JOIN user_saved s ON s.job_id=j.id WHERE s.user_id=? ORDER BY j.match_score DESC",
+            (user_id,)
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -797,12 +832,22 @@ def mark_notified(job_ids: list, db_path: Optional[str] = None) -> None:
 
 
 
-def toggle_saved(job_id: int, saved: bool, db_path: Optional[str] = None) -> None:
+def toggle_saved(job_id: int, user_id: int, db_path: Optional[str] = None) -> bool:
+    """
+    Toggle saved state in user_saved for the specific user_id.
+    Returns True if now saved, False if removed.
+    """
     with get_conn(db_path) as conn:
-        conn.execute(
-            "UPDATE jobs SET is_saved=? WHERE id=?",
-            (1 if saved else 0, job_id),
-        )
+        exists = conn.execute(
+            "SELECT 1 FROM user_saved WHERE user_id=? AND job_id=?",
+            (user_id, job_id)
+        ).fetchone()
+        if exists:
+            conn.execute("DELETE FROM user_saved WHERE user_id=? AND job_id=?", (user_id, job_id))
+            return False
+        else:
+            conn.execute("INSERT OR IGNORE INTO user_saved (user_id, job_id) VALUES (?, ?)", (user_id, job_id))
+            return True
 
 
 def log_notification(
@@ -828,7 +873,7 @@ def log_scrape(
         """, (source, status, jobs_found, jobs_new, message))
 
 
-def get_stats(db_path: Optional[str] = None) -> dict:
+def get_stats(user_id: Optional[int] = None, db_path: Optional[str] = None) -> dict:
     with get_conn(db_path) as conn:
         total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         new_today = conn.execute(
@@ -843,9 +888,14 @@ def get_stats(db_path: Optional[str] = None) -> dict:
         notified = conn.execute(
             "SELECT COUNT(*) FROM jobs WHERE is_notified=1"
         ).fetchone()[0]
-        saved = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE is_saved=1"
-        ).fetchone()[0]
+        if user_id is not None:
+            saved = conn.execute(
+                "SELECT COUNT(*) FROM user_saved WHERE user_id=?", (user_id,)
+            ).fetchone()[0]
+        else:
+            saved = conn.execute(
+                "SELECT COUNT(*) FROM user_saved"
+            ).fetchone()[0]
         return {
             "total_jobs":      total,
             "new_today":       new_today,
@@ -859,36 +909,39 @@ def get_stats(db_path: Optional[str] = None) -> dict:
 
 
 # ── Application Tracker CRUD ──────────────────────────────────────────────────
-def get_tracker_entries(db_path: Optional[str] = None) -> list[dict]:
+def get_tracker_entries(user_id: int, db_path: Optional[str] = None) -> list[dict]:
     with get_conn(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM app_tracker ORDER BY updated_at DESC"
+            "SELECT * FROM app_tracker WHERE user_id=? ORDER BY updated_at DESC",
+            (user_id,)
         ).fetchall()
         return [dict(r) for r in rows]
 
 
-def add_tracker_entry(company: str, role: str, url: str = "",
+def add_tracker_entry(company: str, role: str, user_id: int, url: str = "",
                       stage: str = "Applied", note: str = "",
                       db_path: Optional[str] = None) -> int:
     with get_conn(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO app_tracker (company, role, url, stage, note) VALUES (?,?,?,?,?)",
-            (company, role, url, stage, note)
+            "INSERT INTO app_tracker (company, role, url, stage, note, user_id) VALUES (?,?,?,?,?,?)",
+            (company, role, url, stage, note, user_id)
         )
         return cur.lastrowid
 
 
-def update_tracker_stage(entry_id: int, stage: str, db_path: Optional[str] = None) -> None:
+def update_tracker_stage(entry_id: int, stage: str, user_id: int, db_path: Optional[str] = None) -> bool:
     with get_conn(db_path) as conn:
-        conn.execute(
-            "UPDATE app_tracker SET stage=?, updated_at=datetime('now') WHERE id=?",
-            (stage, entry_id)
+        cur = conn.execute(
+            "UPDATE app_tracker SET stage=?, updated_at=datetime('now') WHERE id=? AND user_id=?",
+            (stage, entry_id, user_id)
         )
+        return (cur.rowcount or 0) > 0
 
 
-def delete_tracker_entry(entry_id: int, db_path: Optional[str] = None) -> None:
+def delete_tracker_entry(entry_id: int, user_id: int, db_path: Optional[str] = None) -> bool:
     with get_conn(db_path) as conn:
-        conn.execute("DELETE FROM app_tracker WHERE id=?", (entry_id,))
+        cur = conn.execute("DELETE FROM app_tracker WHERE id=? AND user_id=?", (entry_id, user_id))
+        return (cur.rowcount or 0) > 0
 
 
 def update_match_scores(scores: dict[int, float], db_path: Optional[str] = None) -> None:
@@ -900,46 +953,47 @@ def update_match_scores(scores: dict[int, float], db_path: Optional[str] = None)
         )
 
 
-def record_feedback(job_id: str, action: str, db_path: Optional[str] = None) -> bool:
+def record_feedback(job_id: str, action: str, user_id: int, db_path: Optional[str] = None) -> bool:
     """
-    Record user feedback action ('save', 'hide', 'apply') for a job.
+    Record user feedback action ('save', 'hide', 'apply') for a job for a specific user.
     """
     action = action.lower().strip()
     if action not in ('save', 'hide', 'apply'):
         raise ValueError(f"Invalid feedback action: {action}. Must be one of ('save', 'hide', 'apply')")
     with get_conn(db_path) as conn:
         conn.execute(
-            "INSERT INTO feedback (job_id, action, created_at) VALUES (?, ?, datetime('now'))",
-            (str(job_id), action)
+            "INSERT INTO feedback (job_id, action, user_id, created_at) VALUES (?, ?, ?, datetime('now'))",
+            (str(job_id), action, user_id)
         )
         return True
 
 
-def unhide_job(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) -> bool:
+def unhide_job(job_id_or_pk: Union[int, str], user_id: int, db_path: Optional[str] = None) -> bool:
     """
-    Remove hide feedback entries for a given job ID or primary key.
+    Remove hide feedback entries for a given job ID or primary key for a specific user.
     """
     jid = str(job_id_or_pk)
     with get_conn(db_path) as conn:
         conn.execute(
-            "DELETE FROM feedback WHERE (job_id = ? OR job_id = CAST(? AS TEXT)) AND action = 'hide'",
-            (jid, jid)
+            "DELETE FROM feedback WHERE (job_id = ? OR job_id = CAST(? AS TEXT)) AND action = 'hide' AND user_id = ?",
+            (jid, jid, user_id)
         )
         return True
 
 
 
-def get_feedback_rows(db_path: Optional[str] = None) -> list[dict]:
+def get_feedback_rows(user_id: int, db_path: Optional[str] = None) -> list[dict]:
     """
-    Retrieve all feedback rows enriched with job company, tags, and title for ranking adjustments.
+    Retrieve all feedback rows for a specific user, enriched with job company, tags, and title.
     """
     with get_conn(db_path) as conn:
         rows = conn.execute("""
             SELECT f.id, f.job_id, f.action, f.created_at, j.company, j.tags, j.title
             FROM feedback f
             LEFT JOIN jobs j ON f.job_id = j.job_id OR f.job_id = CAST(j.id AS TEXT)
+            WHERE f.user_id = ?
             ORDER BY f.id DESC
-        """).fetchall()
+        """, (user_id,)).fetchall()
         result = []
         for r in rows:
             d = dict(r)

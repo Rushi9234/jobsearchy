@@ -193,6 +193,104 @@ class TestPhase2Backend(unittest.TestCase):
             ok = asyncio.run(telegram_notifier._send_async("tok", "123", "hi"))
             self.assertFalse(ok)
 
+    def test_saved_is_per_user(self):
+        """P0-2a: User 1 saving a job does not make it saved for User 2."""
+        with db.get_conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO users (id, token) VALUES (1, 'user-1'), (2, 'user-2')")
+            c1 = conn.execute("INSERT INTO jobs (job_id, source, title, url, scraped_at) VALUES ('j1', 'src', 'T1', 'http://1', '2026-01-01')")
+            j1_id = c1.lastrowid
+            c2 = conn.execute("INSERT INTO jobs (job_id, source, title, url, scraped_at) VALUES ('j2', 'src', 'T2', 'http://2', '2026-01-01')")
+            j2_id = c2.lastrowid
+
+        # User 1 saves j1
+        self.assertTrue(db.toggle_saved(j1_id, user_id=1))
+        # User 2 saves j2
+        self.assertTrue(db.toggle_saved(j2_id, user_id=2))
+
+        # Check saved lists
+        u1_saved = [j["id"] for j in db.get_saved_jobs(user_id=1)]
+        u2_saved = [j["id"] for j in db.get_saved_jobs(user_id=2)]
+        self.assertIn(j1_id, u1_saved)
+        self.assertNotIn(j2_id, u1_saved)
+        self.assertIn(j2_id, u2_saved)
+        self.assertNotIn(j1_id, u2_saved)
+
+        # Toggle saved off for User 1
+        self.assertFalse(db.toggle_saved(j1_id, user_id=1))
+        self.assertNotIn(j1_id, [j["id"] for j in db.get_saved_jobs(user_id=1)])
+
+    def test_hidden_is_per_user(self):
+        """P0-2a: User 1 hiding a job does not hide it for User 2 in get_jobs_filtered."""
+        with db.get_conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO users (id, token) VALUES (1, 'user-1'), (2, 'user-2')")
+            c = conn.execute("INSERT INTO jobs (job_id, source, title, url, scraped_at, match_score) VALUES ('jh1', 'src', 'HideMe', 'http://h', '2026-01-01', 50.0)")
+            job_id = c.lastrowid
+
+        # User 1 hides the job
+        db.record_feedback(job_id=str(job_id), action="hide", user_id=1)
+
+        # User 1 query: should NOT contain job
+        u1_jobs = [j["id"] for j in db.get_jobs_filtered(user_id=1)]
+        self.assertNotIn(job_id, u1_jobs)
+
+        # User 2 query: SHOULD contain job
+        u2_jobs = [j["id"] for j in db.get_jobs_filtered(user_id=2)]
+        self.assertIn(job_id, u2_jobs)
+
+    def test_tracker_is_per_user_and_cannot_touch_other_users_rows(self):
+        """P0-2a: User 1 tracker entries cannot be seen, edited, or deleted by User 2."""
+        with db.get_conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO users (id, token) VALUES (1, 'user-1'), (2, 'user-2')")
+
+        e1 = db.add_tracker_entry("Co A", "Dev", user_id=1)
+        e2 = db.add_tracker_entry("Co B", "QA", user_id=2)
+
+        # Isolation in listing
+        u1_entries = [e["id"] for e in db.get_tracker_entries(user_id=1)]
+        u2_entries = [e["id"] for e in db.get_tracker_entries(user_id=2)]
+        self.assertIn(e1, u1_entries)
+        self.assertNotIn(e2, u1_entries)
+        self.assertIn(e2, u2_entries)
+        self.assertNotIn(e1, u2_entries)
+
+        # User 2 attempts to mutate User 1's entry -> returns False
+        self.assertFalse(db.update_tracker_stage(e1, "Rejected", user_id=2))
+        self.assertFalse(db.delete_tracker_entry(e1, user_id=2))
+
+        # User 1's entry is still in "Applied" stage
+        u1_e = [e for e in db.get_tracker_entries(user_id=1) if e["id"] == e1][0]
+        self.assertEqual(u1_e["stage"], "Applied")
+
+        # User 1 can update and delete their own entry
+        self.assertTrue(db.update_tracker_stage(e1, "Interviewing", user_id=1))
+        self.assertTrue(db.delete_tracker_entry(e1, user_id=1))
+
+    def test_migration_backfills_default_user(self):
+        """P0-2a: init_db backfills legacy rows without user_id with default user id."""
+        with db.get_conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO users (token) VALUES ('default')")
+            default_id = conn.execute("SELECT id FROM users WHERE token='default'").fetchone()[0]
+
+            conn.execute("INSERT INTO app_tracker (company, role) VALUES ('LegacyCo', 'Intern')")
+            conn.execute("INSERT INTO feedback (job_id, action) VALUES ('legacy-j', 'save')")
+            conn.execute("INSERT INTO jobs (job_id, source, title, url, scraped_at, is_saved) VALUES ('ls1', 'src', 'LegacySave', 'http://s', '2026-01-01', 1)")
+
+        # Run init_db again to trigger backfill migrations
+        db.init_db()
+
+        with db.get_conn() as conn:
+            # Check app_tracker user_id is filled
+            row_tr = conn.execute("SELECT user_id FROM app_tracker WHERE company='LegacyCo'").fetchone()
+            self.assertEqual(row_tr[0], default_id)
+
+            # Check feedback user_id is filled
+            row_fb = conn.execute("SELECT user_id FROM feedback WHERE job_id='legacy-j'").fetchone()
+            self.assertEqual(row_fb[0], default_id)
+
+            # Check user_saved has the saved job for default user
+            row_sv = conn.execute("SELECT user_id FROM user_saved WHERE user_id=?", (default_id,)).fetchall()
+            self.assertTrue(len(row_sv) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()
