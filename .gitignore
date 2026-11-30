@@ -32,6 +32,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Media / Promo
+# Media / Promo / Local
 ad/
-claude_checklist.txtevals/reports/
+screenshots/
+claude_checklist.txt
+evals/reports/
