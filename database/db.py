@@ -125,6 +125,9 @@ class LibsqlCursorWrapper:
         cols = [col[0] for col in desc]
         return [LibsqlRow(cols, r) for r in rows]
 
+    def close(self):
+        return self._cursor.close()
+
     def __enter__(self):
         return self
 
