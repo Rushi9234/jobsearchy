@@ -7,8 +7,11 @@ All other modules interact with the DB through this interface only.
 import os
 import sqlite3
 import json
+import base64
 import logging
 import threading
+import urllib.request
+import urllib.error
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +35,7 @@ def get_db_backend() -> str:
 
 class LibsqlRow:
     """A row wrapper that supports both column-name access (dict-like) and integer indexing (tuple-like),
-    matching sqlite3.Row behavior for libsql_experimental results."""
+    matching sqlite3.Row behavior for Turso/libSQL results."""
     __slots__ = ("_columns", "_col_names", "_values")
 
     def __init__(self, columns, values):
@@ -69,78 +72,151 @@ class LibsqlRow:
         return f"<LibsqlRow {dict(zip(self._col_names, self._values))}>"
 
 
-class LibsqlCursorWrapper:
-    def __init__(self, cursor):
-        self._cursor = cursor
+def _turso_arg(val: Any) -> dict:
+    if val is None:
+        return {"type": "null"}
+    if isinstance(val, bool):
+        return {"type": "integer", "value": "1" if val else "0"}
+    if isinstance(val, int):
+        return {"type": "integer", "value": str(val)}
+    if isinstance(val, float):
+        return {"type": "float", "value": val}
+    if isinstance(val, (bytes, bytearray)):
+        return {"type": "blob", "base64": base64.b64encode(bytes(val)).decode("ascii")}
+    return {"type": "text", "value": str(val)}
 
-    @property
-    def description(self):
-        return self._cursor.description
 
-    @property
-    def rowcount(self):
-        return getattr(self._cursor, "rowcount", -1)
+def _turso_val(cell: Any) -> Any:
+    if not isinstance(cell, dict):
+        return cell
+    t = cell.get("type")
+    v = cell.get("value")
+    if t == "null":
+        return None
+    if t == "integer":
+        return int(v) if v is not None else None
+    if t == "float":
+        return float(v) if v is not None else None
+    if t == "blob":
+        return base64.b64decode(cell.get("base64", ""))
+    return v
 
-    @property
-    def lastrowid(self):
-        return getattr(self._cursor, "lastrowid", None)
 
-    def execute(self, sql, params=()):
-        self._cursor.execute(sql, params)
+def _split_sql_script(script: str) -> list:
+    """Split a SQL script into individual statements, respecting single-quoted strings and -- comments."""
+    stmts = []
+    buf = []
+    in_str = False
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        if in_str:
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < n and script[i + 1] == "'":
+                    buf.append("'")
+                    i += 1
+                else:
+                    in_str = False
+        else:
+            if ch == "-" and i + 1 < n and script[i + 1] == "-":
+                while i < n and script[i] != "\n":
+                    i += 1
+                buf.append("\n")
+            elif ch == "'":
+                in_str = True
+                buf.append(ch)
+            elif ch == ";":
+                stmt = "".join(buf).strip()
+                if stmt:
+                    stmts.append(stmt)
+                buf = []
+            else:
+                buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        stmts.append(tail)
+    return stmts
+
+
+class TursoHttpCursor:
+    """DB-API 2.0 compatible cursor backed by Turso's /v2/pipeline HTTP API."""
+
+    def __init__(self, conn: "TursoHttpConnection"):
+        self._conn = conn
+        self._rows: list = []
+        self._pos: int = 0
+        self._cols: list = []
+        self.description = None
+        self.rowcount: int = -1
+        self.lastrowid: Optional[int] = None
+
+    def execute(self, sql: str, params=()):
+        res = self._conn._execute_pipeline([{"sql": sql, "params": params or ()}])
+        if not res:
+            self._rows, self._cols, self.description = [], [], None
+            self.rowcount, self.lastrowid = -1, None
+            return self
+        stmt_res = res[0]
+        self._cols = stmt_res["cols"]
+        self.description = [(c, None, None, None, None, None, None) for c in self._cols] if self._cols else None
+        self._rows = stmt_res["rows"]
+        self._pos = 0
+        self.rowcount = stmt_res["affected_row_count"]
+        lid = stmt_res.get("last_insert_rowid")
+        self.lastrowid = int(lid) if lid is not None else None
         return self
 
-    def executemany(self, sql, seq_of_params):
-        self._cursor.executemany(sql, seq_of_params)
+    def executemany(self, sql: str, seq_of_params):
+        params_list = list(seq_of_params)
+        if not params_list:
+            self._rows, self._cols, self.description = [], [], None
+            self.rowcount, self.lastrowid = 0, None
+            return self
+        total_affected = 0
+        last_lid = None
+        chunk_size = 200
+        for i in range(0, len(params_list), chunk_size):
+            chunk = params_list[i:i + chunk_size]
+            batch = [{"sql": sql, "params": p} for p in chunk]
+            results = self._conn._execute_pipeline(batch)
+            for r in results:
+                total_affected += max(0, r.get("affected_row_count", 0))
+                if r.get("last_insert_rowid") is not None:
+                    last_lid = int(r["last_insert_rowid"])
+        self._rows, self._cols, self.description = [], [], None
+        self._pos = 0
+        self.rowcount = total_affected
+        self.lastrowid = last_lid
         return self
-
-    def _wrap_row(self, row):
-        if row is None:
-            return None
-        try:
-            desc = getattr(self._cursor, "description", None)
-            if not desc:
-                return row
-            cols = [str(col[0]) if col and col[0] is not None else f"col_{i}" for i, col in enumerate(desc)]
-            return LibsqlRow(cols, row)
-        except Exception:
-            return row
 
     def fetchone(self):
-        row = self._cursor.fetchone()
-        return self._wrap_row(row)
+        if self._pos < len(self._rows):
+            row = self._rows[self._pos]
+            self._pos += 1
+            return LibsqlRow(self._cols, row)
+        return None
 
     def fetchall(self):
-        rows = self._cursor.fetchall()
-        if not rows:
+        if self._pos >= len(self._rows):
             return []
-        try:
-            desc = getattr(self._cursor, "description", None)
-            if not desc:
-                return rows
-            cols = [str(col[0]) if col and col[0] is not None else f"col_{i}" for i, col in enumerate(desc)]
-            return [LibsqlRow(cols, r) for r in rows]
-        except Exception:
-            return rows
+        rows = [LibsqlRow(self._cols, r) for r in self._rows[self._pos:]]
+        self._pos = len(self._rows)
+        return rows
 
-    def fetchmany(self, size=None):
-        rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
-        if not rows:
+    def fetchmany(self, size: Optional[int] = None):
+        if self._pos >= len(self._rows):
             return []
-        try:
-            desc = getattr(self._cursor, "description", None)
-            if not desc:
-                return rows
-            cols = [str(col[0]) if col and col[0] is not None else f"col_{i}" for i, col in enumerate(desc)]
-            return [LibsqlRow(cols, r) for r in rows]
-        except Exception:
-            return rows
+        n = size if size is not None else 1
+        end = min(len(self._rows), self._pos + n)
+        rows = [LibsqlRow(self._cols, r) for r in self._rows[self._pos:end]]
+        self._pos = end
+        return rows
 
     def close(self):
-        try:
-            if hasattr(self._cursor, "close"):
-                self._cursor.close()
-        except Exception:
-            pass
+        pass
 
     def __enter__(self):
         return self
@@ -150,57 +226,102 @@ class LibsqlCursorWrapper:
         return False
 
     def __iter__(self):
-        for row in self._cursor:
-            yield self._wrap_row(row)
+        while self._pos < len(self._rows):
+            yield self.fetchone()
 
 
-class LibsqlConnectionWrapper:
-    def __init__(self, conn):
-        self._conn = conn
+class TursoHttpConnection:
+    """Pure-Python thread-safe Turso connection using HTTPS /v2/pipeline (no Rust/C FFI deadlocks)."""
+
+    def __init__(self, url: str, token: Optional[str] = None, timeout: int = 10):
+        clean_url = url.strip()
+        if clean_url.startswith("libsql://"):
+            clean_url = "https://" + clean_url[len("libsql://"):]
+        if not clean_url.endswith("/v2/pipeline"):
+            clean_url = clean_url.rstrip("/") + "/v2/pipeline"
+        self.endpoint = clean_url
+        self.token = token or ""
+        self.timeout = timeout
+        self._row_factory = None
 
     @property
     def row_factory(self):
-        return None
+        return self._row_factory
 
     @row_factory.setter
     def row_factory(self, val):
+        self._row_factory = val
+
+    def _execute_pipeline(self, stmts: list) -> list:
+        requests = []
+        for s in stmts:
+            stmt_obj: dict = {"sql": s["sql"]}
+            params = s.get("params")
+            if params:
+                stmt_obj["args"] = [_turso_arg(p) for p in params]
+            requests.append({"type": "execute", "stmt": stmt_obj})
+        requests.append({"type": "close"})
+
+        payload = json.dumps({"requests": requests}).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+
+        req = urllib.request.Request(self.endpoint, data=payload, headers=headers)
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        parsed = []
+        for item in data.get("results", []):
+            item_type = item.get("type")
+            if item_type == "ok":
+                resp_obj = item.get("response", {})
+                if resp_obj.get("type") == "execute":
+                    res = resp_obj.get("result", {})
+                    cols = [c["name"] for c in res.get("cols", [])]
+                    raw_rows = res.get("rows", [])
+                    decoded = [[_turso_val(c) for c in r] for r in raw_rows]
+                    parsed.append({
+                        "cols": cols,
+                        "rows": decoded,
+                        "affected_row_count": res.get("affected_row_count", 0),
+                        "last_insert_rowid": res.get("last_insert_rowid"),
+                    })
+            elif item_type == "error":
+                msg = item.get("error", {}).get("message", "Turso SQL error")
+                raise sqlite3.OperationalError(msg)
+        return parsed
+
+    def cursor(self) -> TursoHttpCursor:
+        return TursoHttpCursor(self)
+
+    def execute(self, sql: str, params=()) -> TursoHttpCursor:
+        return self.cursor().execute(sql, params)
+
+    def executemany(self, sql: str, seq_of_params) -> TursoHttpCursor:
+        return self.cursor().executemany(sql, seq_of_params)
+
+    def executescript(self, sql_script: str) -> TursoHttpCursor:
+        stmts = _split_sql_script(sql_script)
+        if stmts:
+            batch = [{"sql": s, "params": ()} for s in stmts]
+            self._execute_pipeline(batch)
+        return TursoHttpCursor(self)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
         pass
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if exc_type is not None:
-            self.rollback()
-        else:
-            self.commit()
         return False
-
-    def cursor(self):
-        return LibsqlCursorWrapper(self._conn.cursor())
-
-    def execute(self, sql, params=()):
-        cur = self._conn.cursor()
-        cur.execute(sql, params)
-        return LibsqlCursorWrapper(cur)
-
-    def executemany(self, sql, seq_of_params):
-        cur = self._conn.cursor()
-        cur.executemany(sql, seq_of_params)
-        return LibsqlCursorWrapper(cur)
-
-    def commit(self):
-        return self._conn.commit()
-
-    def rollback(self):
-        if hasattr(self._conn, "rollback"):
-            return self._conn.rollback()
-
-    def close(self):
-        return self._conn.close()
-
-    def __getattr__(self, name):
-        return getattr(self._conn, name)
 
 
 def _connect(db_path: Optional[str] = None):
@@ -212,30 +333,15 @@ def _connect(db_path: Optional[str] = None):
     global DB_BACKEND
     turso_url = os.getenv("TURSO_DATABASE_URL")
     turso_token = os.getenv("TURSO_AUTH_TOKEN")
-    allow_fallback = os.getenv("ALLOW_SQLITE_FALLBACK", "1").strip() == "1"
+    allow_fallback = os.getenv("ALLOW_SQLITE_FALLBACK", "0").strip() == "1"
 
     if turso_url and not db_path:
         try:
-            import libsql_experimental as libsql
-            connect_kwargs = {}
-            if turso_token:
-                connect_kwargs["auth_token"] = turso_token
-            raw_conn = libsql.connect(database=turso_url, **connect_kwargs)
+            conn = TursoHttpConnection(turso_url, turso_token, timeout=10)
             # Verify connectivity immediately so unreachable Turso or invalid credentials are caught here
-            test_cur = raw_conn.cursor()
-            test_cur.execute("SELECT 1")
-            test_cur.close()
-            conn = LibsqlConnectionWrapper(raw_conn)
+            conn.execute("SELECT 1").fetchone()
             DB_BACKEND = "turso"
             return conn
-        except ImportError as e:
-            if not allow_fallback:
-                raise RuntimeError(
-                    "TURSO_DATABASE_URL is set but libsql_experimental is not installed. "
-                    "Install libsql_experimental or set ALLOW_SQLITE_FALLBACK=1."
-                ) from e
-            logger.warning("[DB] libsql_experimental not installed. Falling back to local SQLite.")
-            DB_BACKEND = "sqlite"
         except Exception as e:
             if not allow_fallback:
                 raise RuntimeError(

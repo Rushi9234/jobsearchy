@@ -112,7 +112,7 @@ class TestPhase2Backend(unittest.TestCase):
         from unittest.mock import MagicMock
         mock_conn = MagicMock()
         with patch.dict(os.environ, {"TURSO_DATABASE_URL": "libsql://test.turso.io", "TURSO_AUTH_TOKEN": "secret"}):
-            with patch.dict("sys.modules", {"libsql_experimental": MagicMock(connect=MagicMock(return_value=mock_conn))}):
+            with patch.object(db, "TursoHttpConnection", return_value=mock_conn):
                 with self.assertRaises(ValueError) as ctx:
                     with db.get_conn() as conn:
                         raise ValueError("custom caller error")
@@ -511,9 +511,10 @@ class TestPhase2Backend(unittest.TestCase):
         self.assertNotIn("LinkedIn", executed_scrapers)
         self.assertNotIn("OpenJobs", executed_scrapers)
     def test_libsql_wrappers_emulate_sqlite3_row(self):
-        """Verify LibsqlRow and connection wrapper provide dict access and integer indexing matching sqlite3.Row."""
-        from database.db import LibsqlRow, LibsqlCursorWrapper, LibsqlConnectionWrapper
+        """Verify LibsqlRow, TursoHttpConnection, TursoHttpCursor, and _split_sql_script."""
+        from database.db import LibsqlRow, TursoHttpConnection, TursoHttpCursor, _split_sql_script, _turso_arg, _turso_val
         from unittest.mock import MagicMock
+        import json
 
         row = LibsqlRow(["id", "Title", "match_score"], [42, "AI Engineer", 95.5])
         self.assertEqual(row["id"], 42)
@@ -527,27 +528,54 @@ class TestPhase2Backend(unittest.TestCase):
         self.assertEqual(dict(row), {"id": 42, "Title": "AI Engineer", "match_score": 95.5})
         self.assertEqual(list(row), [42, "AI Engineer", 95.5])
 
-        # Test Mock Connection & Cursor
-        mock_raw_cursor = MagicMock()
-        mock_raw_cursor.description = [("id", None), ("title", None)]
-        mock_raw_cursor.fetchone.return_value = (1, "Test")
-        mock_raw_cursor.fetchall.return_value = [(1, "Test"), (2, "Test2")]
+        # Verify arg/val encoding round-trip including blobs
+        self.assertEqual(_turso_val(_turso_arg(None)), None)
+        self.assertEqual(_turso_val(_turso_arg(123)), 123)
+        self.assertEqual(_turso_val(_turso_arg(3.5)), 3.5)
+        self.assertEqual(_turso_val(_turso_arg(b"\x01\x02")), b"\x01\x02")
+        self.assertEqual(_turso_val(_turso_arg("hello")), "hello")
 
-        mock_raw_conn = MagicMock()
-        mock_raw_conn.cursor.return_value = mock_raw_cursor
+        # Verify SQL script splitter handles comments and string literals
+        stmts = _split_sql_script("CREATE TABLE a (x TEXT DEFAULT 'a;b'); -- comment;\nCREATE TABLE b (id INT);")
+        self.assertEqual(len(stmts), 2)
+        self.assertIn("'a;b'", stmts[0])
 
-        conn = LibsqlConnectionWrapper(mock_raw_conn)
-        conn.row_factory = "anything"  # Setting row_factory should not raise
+        # Test TursoHttpConnection & TursoHttpCursor with mocked HTTP response
+        mock_payload = json.dumps({
+            "results": [{
+                "type": "ok",
+                "response": {
+                    "type": "execute",
+                    "result": {
+                        "cols": [{"name": "id"}, {"name": "title"}],
+                        "rows": [
+                            [{"type": "integer", "value": "1"}, {"type": "text", "value": "Test"}],
+                            [{"type": "integer", "value": "2"}, {"type": "text", "value": "Test2"}],
+                        ],
+                        "affected_row_count": 0,
+                        "last_insert_rowid": None,
+                    }
+                }
+            }, {"type": "ok", "response": {"type": "close"}}]
+        }).encode("utf-8")
 
-        cur = conn.cursor()
-        f_row = cur.fetchone()
-        self.assertIsInstance(f_row, LibsqlRow)
-        self.assertEqual(f_row["title"], "Test")
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = mock_payload
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
 
-        all_rows = cur.fetchall()
-        self.assertEqual(len(all_rows), 2)
-        self.assertIsInstance(all_rows[0], LibsqlRow)
-        self.assertEqual(all_rows[1]["id"], 2)
+        conn = TursoHttpConnection("libsql://demo.turso.io", token="tok", timeout=5)
+        self.assertEqual(conn.endpoint, "https://demo.turso.io/v2/pipeline")
+        conn.row_factory = "anything"
+
+        with patch("urllib.request.urlopen", return_value=mock_resp):
+            cur = conn.execute("SELECT id, title FROM jobs")
+            f_row = cur.fetchone()
+            self.assertIsInstance(f_row, LibsqlRow)
+            self.assertEqual(f_row["title"], "Test")
+            rest = cur.fetchall()
+            self.assertEqual(len(rest), 1)
+            self.assertEqual(rest[0]["id"], 2)
 
 
 if __name__ == "__main__":
