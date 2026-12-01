@@ -865,18 +865,21 @@ def filter_unseen(
         return jobs
 
     seen_set = set()
+    pair_set = set(pairs)
     with get_conn(db_path) as conn:
-        chunk_size = 200
+        chunk_size = 100
         for i in range(0, len(pairs), chunk_size):
             chunk = pairs[i:i + chunk_size]
-            clause = " OR ".join(["(job_id=? AND source=?)"] * len(chunk))
-            params = [filter_version] + [item for pair in chunk for item in pair]
+            jids = list(dict.fromkeys(p[0] for p in chunk))
+            placeholders = ",".join("?" * len(jids))
             rows = conn.execute(
-                f"SELECT job_id, source FROM seen_jobs WHERE filter_version >= ? AND ({clause})",
-                params
+                f"SELECT job_id, source FROM seen_jobs WHERE filter_version >= ? AND job_id IN ({placeholders})",
+                [filter_version] + jids,
             ).fetchall()
             for r in rows:
-                seen_set.add((str(r[0]), str(r[1])))
+                pair = (str(r[0]), str(r[1]))
+                if pair in pair_set:
+                    seen_set.add(pair)
 
     return [
         j for j in jobs
@@ -960,61 +963,100 @@ def insert_jobs(jobs: list[dict], db_path: Optional[str] = None) -> int:
     from utils.dedup import fingerprint
 
     now_iso = datetime.now().isoformat()
+    # Deduplicate intra-batch by fingerprint, keeping richest description and highest score
+    merged_by_fp: dict[str, dict] = {}
+    for job in jobs:
+        jid = str(job.get("job_id") or job.get("id", ""))
+        src = str(job.get("source", ""))
+        title = str(job.get("title", ""))
+        if not jid or not src or not title:
+            continue
+        fp = job.get("fingerprint") or fingerprint(job)
+        tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
+        scraped_at = job.get("scraped_at") or now_iso
+        posted_at = job.get("posted_at")
+        last_seen_at = job.get("last_seen_at") or now_iso
+        desc = job.get("description") or ""
+        score = float(job.get("match_score") or job.get("score") or 0.0)
+        bd = job.get("breakdown")
+        bd_json = json.dumps(bd) if isinstance(bd, dict) else (job.get("breakdown_json") or None)
+
+        prev = merged_by_fp.get(fp)
+        if prev is None:
+            merged_by_fp[fp] = {
+                "jid": jid, "src": src, "title": title,
+                "company": job.get("company"), "location": job.get("location"),
+                "duration": job.get("duration"), "stipend": job.get("stipend"),
+                "url": str(job.get("url", "#")), "tags_json": tags_json,
+                "desc": desc, "score": score, "bd_json": bd_json,
+                "scraped_at": scraped_at, "posted_at": posted_at,
+                "last_seen_at": last_seen_at, "fp": fp,
+            }
+        else:
+            if len(desc) > len(prev["desc"]):
+                prev["desc"] = desc
+            if score > prev["score"]:
+                prev["score"] = score
+                if bd_json:
+                    prev["bd_json"] = bd_json
+
+    if not merged_by_fp:
+        return 0
+
+    fps = list(merged_by_fp.keys())
+    existing_map: dict[str, tuple] = {}
     inserted_count = 0
 
     with get_conn(db_path) as conn:
-        for job in jobs:
-            jid = str(job.get("job_id") or job.get("id", ""))
-            src = str(job.get("source", ""))
-            title = str(job.get("title", ""))
-            if not jid or not src or not title:
-                continue
+        for i in range(0, len(fps), 100):
+            chunk = fps[i:i + 100]
+            placeholders = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT id, fingerprint, description, match_score FROM jobs WHERE fingerprint IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                existing_map[str(r[1])] = (r[0], r[2] or "", float(r[3] or 0.0))
 
-            fp = job.get("fingerprint") or fingerprint(job)
-            tags_json = json.dumps(job.get("tags", [])) if not isinstance(job.get("tags"), str) else job.get("tags")
-            scraped_at = job.get("scraped_at") or now_iso
-            posted_at = job.get("posted_at")
-            last_seen_at = job.get("last_seen_at") or now_iso
-            desc = job.get("description") or ""
-            score = float(job.get("match_score") or job.get("score") or 0.0)
-            bd = job.get("breakdown")
-            bd_json = json.dumps(bd) if isinstance(bd, dict) else (job.get("breakdown_json") or None)
-
-            existing = conn.execute(
-                "SELECT id, description, match_score FROM jobs WHERE fingerprint = ? LIMIT 1",
-                (fp,)
-            ).fetchone()
-
-            if existing:
-                exist_id, exist_desc, exist_score = existing
-                exist_desc = exist_desc or ""
-                new_desc = desc if len(desc) > len(exist_desc) else exist_desc
-                new_score = max(score, float(exist_score or 0.0))
-                conn.execute("""
-                    UPDATE jobs
-                    SET description = ?, last_seen_at = ?, match_score = ?,
-                        breakdown_json = COALESCE(?, breakdown_json)
-                    WHERE id = ?
-                """, (new_desc, last_seen_at, new_score, bd_json, exist_id))
+        to_update = []
+        to_insert = []
+        for fp, item in merged_by_fp.items():
+            if fp in existing_map:
+                exist_id, exist_desc, exist_score = existing_map[fp]
+                new_desc = item["desc"] if len(item["desc"]) > len(exist_desc) else exist_desc
+                new_score = max(item["score"], exist_score)
+                to_update.append((new_desc, item["last_seen_at"], new_score, item["bd_json"], exist_id))
             else:
-                conn.execute("""
-                    INSERT INTO jobs
-                        (job_id, source, title, company, location, duration,
-                         stipend, url, tags, description, match_score, breakdown_json, scraped_at, posted_at, last_seen_at, fingerprint)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(job_id, source) DO UPDATE SET
-                        last_seen_at = excluded.last_seen_at,
-                        description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
-                        match_score = excluded.match_score,
-                        breakdown_json = COALESCE(excluded.breakdown_json, jobs.breakdown_json),
-                        fingerprint = excluded.fingerprint
-                """, (
-                    jid, src, title,
-                    job.get("company"), job.get("location"), job.get("duration"),
-                    job.get("stipend"), str(job.get("url", "#")), tags_json,
-                    desc, score, bd_json, scraped_at, posted_at, last_seen_at, fp
+                to_insert.append((
+                    item["jid"], item["src"], item["title"],
+                    item["company"], item["location"], item["duration"],
+                    item["stipend"], item["url"], item["tags_json"],
+                    item["desc"], item["score"], item["bd_json"],
+                    item["scraped_at"], item["posted_at"], item["last_seen_at"], fp,
                 ))
                 inserted_count += 1
+
+        if to_update:
+            conn.executemany("""
+                UPDATE jobs
+                SET description = ?, last_seen_at = ?, match_score = ?,
+                    breakdown_json = COALESCE(?, breakdown_json)
+                WHERE id = ?
+            """, to_update)
+
+        if to_insert:
+            conn.executemany("""
+                INSERT INTO jobs
+                    (job_id, source, title, company, location, duration,
+                     stipend, url, tags, description, match_score, breakdown_json, scraped_at, posted_at, last_seen_at, fingerprint)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(job_id, source) DO UPDATE SET
+                    last_seen_at = excluded.last_seen_at,
+                    description = CASE WHEN length(excluded.description) > length(jobs.description) THEN excluded.description ELSE jobs.description END,
+                    match_score = excluded.match_score,
+                    breakdown_json = COALESCE(excluded.breakdown_json, jobs.breakdown_json),
+                    fingerprint = excluded.fingerprint
+            """, to_insert)
 
     return inserted_count
 
