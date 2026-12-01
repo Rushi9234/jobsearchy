@@ -1523,6 +1523,32 @@ def get_statistics():
     return jsonify(get_stats(user_id=uid))
 
 
+def _get_digest_jobs(uid: int, days: Optional[int] = None, limit: int = 50) -> list:
+    """Fetch fresh, per-user scored jobs for email digest and PDF export."""
+    days_val = int(days) if days is not None else None
+    jobs = get_jobs_filtered(days=days_val, limit=200, user_id=uid)
+    if not jobs and days_val is not None:
+        jobs = get_jobs_filtered(days=30, limit=100, user_id=uid)
+    if not jobs:
+        jobs = get_top_jobs(limit=50)
+
+    query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
+    query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
+    if query_ids:
+        try:
+            user_scores = get_user_job_scores_map(uid, query_ids)
+            for j in jobs:
+                us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
+                if us is not None:
+                    j["score"] = us["score"]
+                    j["match_score"] = us["score"]
+        except Exception as e:
+            logger.warning("[digest] per-user score overlay failed: %s", e)
+
+    jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+    return jobs[:limit]
+
+
 # ── Send email digest ─────────────────────────────────────────────────────────
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
@@ -1538,40 +1564,8 @@ def send_digest():
         data = request.get_json(silent=True) or {}
         days = data.get("days", None)
         uid = _get_current_user()["id"]
-        jobs = get_top_jobs(limit=100)
-
-        # Overlay per-user match scores if available
-        query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
-        query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
-        try:
-            user_scores = get_user_job_scores_map(uid, query_ids)
-            for j in jobs:
-                us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
-                if us is not None:
-                    j["score"] = us["score"]
-                    j["match_score"] = us["score"]
-            jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
-        except Exception as e:
-            logger.warning("[send-digest] per-user score overlay failed: %s", e)
-
-        if days is not None:
-            cutoff = datetime.now() - timedelta(days=int(days))
-            fresh_jobs = []
-            for j in jobs:
-                src = (j.get("source") or "").lower()
-                if "portal" in src or "static" in src or "pmis" in src:
-                    fresh_jobs.append(j)
-                    continue
-                try:
-                    s = str(j.get("scraped_at", "")).replace("Z", "")
-                    dt = datetime.fromisoformat(s)
-                    if dt >= cutoff:
-                        fresh_jobs.append(j)
-                except Exception:
-                    fresh_jobs.append(j)
-            jobs = fresh_jobs[:50]
-        else:
-            jobs = jobs[:50]
+        days_val = int(days) if days is not None else None
+        jobs = _get_digest_jobs(uid, days=days_val, limit=50)
 
         profile_data = _get_active_profile()
 
@@ -1629,44 +1623,13 @@ def export_digest_pdf():
 
         uid = _get_current_user()["id"]
         days_param = request.args.get("days")
-        jobs = get_top_jobs(limit=100)
-
-        query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
-        query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
-        try:
-            user_scores = get_user_job_scores_map(uid, query_ids)
-            for j in jobs:
-                us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
-                if us is not None:
-                    j["score"] = us["score"]
-                    j["match_score"] = us["score"]
-        except Exception:
-            pass
-
-        jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
-
+        days_val = None
         if days_param is not None:
             try:
                 days_val = int(days_param)
-                cutoff = datetime.now() - timedelta(days=days_val)
-                fresh_jobs = []
-                for j in jobs:
-                    src = (j.get("source") or "").lower()
-                    if "portal" in src or "static" in src or "pmis" in src:
-                        fresh_jobs.append(j)
-                        continue
-                    try:
-                        s = str(j.get("scraped_at", "")).replace("Z", "")
-                        dt = datetime.fromisoformat(s)
-                        if dt >= cutoff:
-                            fresh_jobs.append(j)
-                    except Exception:
-                        fresh_jobs.append(j)
-                jobs = fresh_jobs[:50]
             except ValueError:
-                pass
-        else:
-            jobs = jobs[:50]
+                days_val = None
+        jobs = _get_digest_jobs(uid, days=days_val, limit=50)
 
         profile_data = _get_active_profile(uid) or {}
         user_name = profile_data.get("name", "there")

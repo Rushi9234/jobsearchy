@@ -3816,7 +3816,7 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
         </div>
         {(status.progress>0||funMsg||status.events?.length>0)&&(
           <div>
-            {(status.running||status.progress>0&&status.progress<100)&&(
+            {status.running&&(
               <div style={{marginTop:8,background:'var(--g50)',border:'1px solid var(--g200)',borderRadius:9,padding:'9px 10px'}}>
                 <div style={{display:'flex',justifyContent:'space-between',fontSize:10,color:'var(--g500)',marginBottom:4}}>
                   <span style={{flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontWeight:600}}>{status.message||funMsg||'Working...'}</span>
