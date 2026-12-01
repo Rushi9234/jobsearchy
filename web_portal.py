@@ -814,10 +814,22 @@ def run_pipeline_thread(days=7):
         all_seen += [(str(j.get("job_id") or j.get("id")), str(j.get("source")), j.get("reject_reason", "filtered")) for j in rejected if (j.get("job_id") or j.get("id"))]
         mark_seen_many(all_seen)
 
-        # Per-user scores saved to job_scores for each user profile
+        # Per-user scores saved to job_scores for each user profile (new jobs + recent DB jobs)
+        recent_for_scoring = list(scored_jobs)
+        try:
+            recent_db_jobs = get_jobs_filtered(days=max(days, 14), limit=200)
+            existing_jids = {str(j.get("job_id") or j.get("id")) for j in recent_for_scoring if (j.get("job_id") or j.get("id"))}
+            for rj in recent_db_jobs:
+                rjid = str(rj.get("job_id") or rj.get("id") or "")
+                if rjid and rjid not in existing_jids:
+                    existing_jids.add(rjid)
+                    recent_for_scoring.append(rj)
+        except Exception as e:
+            logger.warning(f"[Pipeline] Failed to load recent DB jobs for user scoring: {e}")
+
         for uid, u_profile in profiles:
             try:
-                u_scored = batch_score(u_profile, scored_jobs)
+                u_scored = batch_score(u_profile, recent_for_scoring)
                 score_rows = [
                     (
                         str(j.get("job_id") or j.get("id")),
@@ -1067,7 +1079,7 @@ def get_jobs():
     limit_param = request.args.get("limit")
     if limit_param is not None:
         try:
-            limit = safe_int(limit_param, default=50, lo=1, hi=100)
+            limit = safe_int(limit_param, default=50, lo=1, hi=300)
         except ValueError:
             return jsonify({"error": "invalid limit"}), 400
     else:

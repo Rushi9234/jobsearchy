@@ -574,15 +574,14 @@ class TestPhase2Backend(unittest.TestCase):
         }).encode("utf-8")
 
         mock_resp = MagicMock()
-        mock_resp.read.return_value = mock_payload
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.__exit__.return_value = False
+        mock_resp.json.return_value = json.loads(mock_payload.decode("utf-8"))
+        mock_resp.raise_for_status.return_value = None
 
         conn = TursoHttpConnection("libsql://demo.turso.io", token="tok", timeout=5)
         self.assertEqual(conn.endpoint, "https://demo.turso.io/v2/pipeline")
         conn.row_factory = "anything"
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        with patch("requests.Session.post", return_value=mock_resp):
             cur = conn.execute("SELECT id, title FROM jobs")
             f_row = cur.fetchone()
             self.assertIsInstance(f_row, LibsqlRow)

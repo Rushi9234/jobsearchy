@@ -230,8 +230,25 @@ class TursoHttpCursor:
             yield self.fetchone()
 
 
+_TURSO_SESSION_LOCAL = threading.local()
+_TURSO_VERIFIED_URL: Optional[str] = None
+
+
+def _get_turso_session():
+    import requests
+    from requests.adapters import HTTPAdapter
+    sess = getattr(_TURSO_SESSION_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _TURSO_SESSION_LOCAL.session = sess
+    return sess
+
+
 class TursoHttpConnection:
-    """Pure-Python thread-safe Turso connection using HTTPS /v2/pipeline (no Rust/C FFI deadlocks)."""
+    """Pure-Python thread-safe Turso connection using HTTPS /v2/pipeline with HTTP Keep-Alive pooling."""
 
     def __init__(self, url: str, token: Optional[str] = None, timeout: int = 10):
         clean_url = url.strip()
@@ -253,23 +270,24 @@ class TursoHttpConnection:
         self._row_factory = val
 
     def _execute_pipeline(self, stmts: list) -> list:
-        requests = []
+        requests_list = []
         for s in stmts:
             stmt_obj: dict = {"sql": s["sql"]}
             params = s.get("params")
             if params:
                 stmt_obj["args"] = [_turso_arg(p) for p in params]
-            requests.append({"type": "execute", "stmt": stmt_obj})
-        requests.append({"type": "close"})
+            requests_list.append({"type": "execute", "stmt": stmt_obj})
+        requests_list.append({"type": "close"})
 
-        payload = json.dumps({"requests": requests}).encode("utf-8")
+        payload = json.dumps({"requests": requests_list}).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
 
-        req = urllib.request.Request(self.endpoint, data=payload, headers=headers)
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        sess = _get_turso_session()
+        resp = sess.post(self.endpoint, data=payload, headers=headers, timeout=self.timeout)
+        resp.raise_for_status()
+        data = resp.json()
 
         parsed = []
         for item in data.get("results", []):
@@ -330,7 +348,7 @@ def _connect(db_path: Optional[str] = None):
     If TURSO_DATABASE_URL is set and connection fails, raises RuntimeError
     unless ALLOW_SQLITE_FALLBACK='1'.
     """
-    global DB_BACKEND
+    global DB_BACKEND, _TURSO_VERIFIED_URL
     turso_url = os.getenv("TURSO_DATABASE_URL")
     turso_token = os.getenv("TURSO_AUTH_TOKEN")
     allow_fallback = os.getenv("ALLOW_SQLITE_FALLBACK", "0").strip() == "1"
@@ -338,11 +356,13 @@ def _connect(db_path: Optional[str] = None):
     if turso_url and not db_path:
         try:
             conn = TursoHttpConnection(turso_url, turso_token, timeout=10)
-            # Verify connectivity immediately so unreachable Turso or invalid credentials are caught here
-            conn.execute("SELECT 1").fetchone()
+            if _TURSO_VERIFIED_URL != turso_url:
+                conn.execute("SELECT 1").fetchone()
+                _TURSO_VERIFIED_URL = turso_url
             DB_BACKEND = "turso"
             return conn
         except Exception as e:
+            _TURSO_VERIFIED_URL = None
             if not allow_fallback:
                 raise RuntimeError(
                     f"TURSO_DATABASE_URL is set but failed to connect to Turso cloud: {e}. "
@@ -629,12 +649,29 @@ def get_job_by_id(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) 
         return None
 
 
+_USER_CACHE_LOCK = threading.Lock()
+_USER_CACHE: dict[tuple, dict] = {}
+
+
 def get_or_create_user(token: str, db_path: Optional[str] = None) -> dict:
     """Gets or creates a user account by token."""
+    scope = db_path or os.environ.get("SEARCHY_DB") or os.getenv("TURSO_DATABASE_URL") or str(DB_PATH)
+    cache_key = (scope, token)
+    with _USER_CACHE_LOCK:
+        cached = _USER_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
     with get_conn(db_path) as conn:
         conn.execute("INSERT OR IGNORE INTO users (token) VALUES (?)", (token,))
         row = conn.execute("SELECT id, token, created_at FROM users WHERE token = ?", (token,)).fetchone()
-        return dict(row)
+        user_dict = dict(row)
+
+    with _USER_CACHE_LOCK:
+        if len(_USER_CACHE) > 2000:
+            _USER_CACHE.clear()
+        _USER_CACHE[cache_key] = dict(user_dict)
+    return user_dict
 
 
 def save_user_profile(user_id: int, profile_data: dict, db_path: Optional[str] = None) -> None:
