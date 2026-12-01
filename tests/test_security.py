@@ -29,22 +29,20 @@ class TestSecurityS1(unittest.TestCase):
         os.environ.pop("DIGEST_TO", None)
 
     def test_send_digest_unauthorized_without_token(self):
-        # Without X-Admin-Token header -> must be 401
+        # Without X-User-Token or X-Admin-Token -> must be 401
+        self.client.environ_base.pop("HTTP_X_USER_TOKEN", None)
         res = self.client.post("/api/send-digest", json={"email": "victim@evil.com"})
         self.assertEqual(res.status_code, 401)
-        data = res.get_json()
-        self.assertEqual(data.get("ok"), False)
 
     def test_send_digest_unauthorized_with_wrong_token(self):
-        # With incorrect X-Admin-Token header -> must be 401
+        # Anonymous caller with incorrect X-Admin-Token and no X-User-Token -> must be 401
+        self.client.environ_base.pop("HTTP_X_USER_TOKEN", None)
         res = self.client.post(
             "/api/send-digest",
             json={"email": "victim@evil.com"},
             headers={"X-Admin-Token": "wrong-token"}
         )
         self.assertEqual(res.status_code, 401)
-        data = res.get_json()
-        self.assertEqual(data.get("ok"), False)
 
     @patch("web_portal.send_daily_digest")
     def test_send_digest_ignores_body_email_and_uses_digest_to(self, mock_send):
@@ -141,21 +139,33 @@ class TestSecurityS2(unittest.TestCase):
         self.assertEqual(res.get_json().get("error"), "missing_or_invalid_user_token")
 
     def test_run_pipeline_needs_admin_token(self):
-        """P0-1: User token only -> 401; correct X-Admin-Token with ADMIN_TOKEN set -> 200/202."""
-        # 1. User token only (no X-Admin-Token) -> 401
-        res = self.client.post("/api/run-pipeline")
+        """Anonymous caller -> 401; valid X-User-Token or X-Admin-Token -> 200/202."""
+        import web_portal
+        with web_portal._pipeline_rate_lock:
+            web_portal._pipeline_requests_by_ip.clear()
+
+        # 1. Truly anonymous (no X-User-Token, no X-Admin-Token) -> 401
+        anon_client = app.test_client()
+        anon_client.environ_base.pop("HTTP_X_USER_TOKEN", None)
+        res = anon_client.post("/api/run-pipeline")
         self.assertEqual(res.status_code, 401)
 
-        # 2. Correct X-Admin-Token -> 200 or 202
-        import web_portal
+        # 2. Visitor with X-User-Token (no ADMIN_TOKEN) -> 200 or 202
         with web_portal._pipeline_lock:
             web_portal.pipeline_status = {"running": False, "message": "Idle", "progress": 0}
+        with patch("threading.Thread"):
+            res_user = self.client.post("/api/run-pipeline")
+            self.assertIn(res_user.status_code, [200, 202])
 
-        res_auth = self.client.post(
-            "/api/run-pipeline",
-            headers={"X-Admin-Token": "test-secret-token-12345"}
-        )
-        self.assertIn(res_auth.status_code, [200, 202])
+        # 3. Correct X-Admin-Token -> 200 or 202
+        with web_portal._pipeline_lock:
+            web_portal.pipeline_status = {"running": False, "message": "Idle", "progress": 0}
+        with patch("threading.Thread"):
+            res_auth = self.client.post(
+                "/api/run-pipeline",
+                headers={"X-Admin-Token": "test-secret-token-12345"}
+            )
+            self.assertIn(res_auth.status_code, [200, 202])
 
     def test_invalid_token_format_rejected(self):
         """P0-1: Token 'abc' (< 16 chars) must be rejected with 401."""
@@ -379,6 +389,7 @@ def test_t2_anonymous_profile_returns_401(test_client, auth_env):
     assert res.status_code == 401
 
 def test_t2_anonymous_send_digest_returns_401(test_client, auth_env):
+    test_client.environ_base.pop("HTTP_X_USER_TOKEN", None)
     res = test_client.post("/api/send-digest", json={"email": "hacker@evil.com"})
     assert res.status_code == 401
 

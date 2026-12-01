@@ -160,21 +160,46 @@ def check_llm_rate_limit():
     return None
 
 
+def _is_admin_request() -> bool:
+    admin_token = os.environ.get("ADMIN_TOKEN", "")
+    req_token = request.headers.get("X-Admin-Token", "")
+    return bool(admin_token and req_token and hmac.compare_digest(req_token, admin_token))
+
+
 def require_admin():
     """
     S2/S3 Helper: Authenticates admin via X-Admin-Token header.
     Returns 401 response on failure, or None on success.
     """
-    admin_token = os.environ.get("ADMIN_TOKEN", "")
-    req_token = request.headers.get("X-Admin-Token", "")
-    if not admin_token or not req_token or not hmac.compare_digest(req_token, admin_token):
+    if not _is_admin_request():
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     return None
 
 
+_pipeline_rate_lock = threading.Lock()
+_pipeline_requests_by_ip = {}
+
+
+def check_pipeline_rate_limit():
+    """Allow up to 3 manual pipeline runs per 15 minutes per IP for non-admin users."""
+    if _is_admin_request():
+        return None
+    ip = request.remote_addr or "unknown"
+    now = time.time()
+    with _pipeline_rate_lock:
+        if len(_pipeline_requests_by_ip) > 5000:
+            stale = [k for k, ts in _pipeline_requests_by_ip.items() if not ts or (now - ts[-1] >= 900)]
+            for k in stale:
+                del _pipeline_requests_by_ip[k]
+        timestamps = _pipeline_requests_by_ip.setdefault(ip, [])
+        _pipeline_requests_by_ip[ip] = [t for t in timestamps if now - t < 900]
+        if len(_pipeline_requests_by_ip[ip]) >= 3:
+            return jsonify({"ok": False, "error": "Please wait a few minutes before starting another scan."}), 429
+        _pipeline_requests_by_ip[ip].append(now)
+    return None
+
+
 ADMIN_ONLY_PATHS = {
-    "/api/run-pipeline",
-    "/api/send-digest",
     "/api/pipeline-reset",
 }
 PUBLIC_API_PATHS = {"/api/pipeline-status"}
@@ -189,6 +214,8 @@ def guard_protected_routes():
     if path in ADMIN_ONLY_PATHS:
         return require_admin()
     if path.startswith("/api/") and path not in PUBLIC_API_PATHS:
+        if _is_admin_request():
+            return None
         token = request.headers.get("X-User-Token") or request.cookies.get("user_token") or ""
         if not USER_TOKEN_RE.match(token):
             return jsonify({"error": "missing_or_invalid_user_token"}), 401
@@ -867,9 +894,9 @@ def _run_scraper(source_name, scraper_fn, keywords, default_job_type, days=7):
 
 @app.route("/api/run-pipeline", methods=["POST"])
 def run_pipeline():
-    err = require_admin()
-    if err:
-        return err
+    rate_err = check_pipeline_rate_limit()
+    if rate_err:
+        return rate_err
     data = request.get_json(silent=True)
     if data is None:
         data = {}
@@ -1487,11 +1514,6 @@ def get_statistics():
 # ── Send email digest ─────────────────────────────────────────────────────────
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
-    # S1 Security Guard: Require X-Admin-Token
-    err = require_admin()
-    if err:
-        return err
-
     # S1 Rate Limit: Maximum 3 calls per hour
     now = time.time()
     with _digest_lock:
@@ -1503,7 +1525,22 @@ def send_digest():
     try:
         data = request.get_json(silent=True) or {}
         days = data.get("days", None)
+        uid = _get_current_user()["id"]
         jobs = get_top_jobs(limit=100)
+
+        # Overlay per-user match scores if available
+        query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
+        query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
+        try:
+            user_scores = get_user_job_scores_map(uid, query_ids)
+            for j in jobs:
+                us = user_scores.get(str(j.get("id"))) or user_scores.get(str(j.get("job_id")))
+                if us is not None:
+                    j["score"] = us["score"]
+                    j["match_score"] = us["score"]
+            jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+        except Exception as e:
+            logger.warning("[send-digest] per-user score overlay failed: %s", e)
 
         if days is not None:
             cutoff = datetime.now() - timedelta(days=int(days))
@@ -1530,20 +1567,17 @@ def send_digest():
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
                      flatten_skills(profile_data.get("skills", []))
 
-        # S1: If DIGEST_TO or MAIL_TO is configured in env, strictly prioritize the owner's configured address
-        # to prevent open relay abuse. Otherwise prefer user-confirmed email, then profile email.
-        to_email = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
-        if not to_email:
+        # Admin requests with DIGEST_TO configured use DIGEST_TO; normal visitors send to their entered/resume email.
+        env_digest_to = os.environ.get("DIGEST_TO") or os.environ.get("MAIL_TO", "")
+        if _is_admin_request() and env_digest_to:
+            to_email = env_digest_to
+        else:
             body_email = str(data.get("email", "")).strip()
-            if body_email and "@" in body_email:
-                to_email = body_email
-        if not to_email:
             profile_email = str(profile_data.get("email", "")).strip()
-            if profile_email and "@" in profile_email:
-                to_email = profile_email
+            to_email = (body_email if "@" in body_email else "") or (profile_email if "@" in profile_email else "") or env_digest_to
 
         if not to_email or "@" not in to_email:
-            return jsonify({"ok": False, "error": "DIGEST_TO not configured"}), 400
+            return jsonify({"ok": False, "error": "Please enter a valid email address"}), 400
 
         # Basic email format validation
         if "\r" in to_email or "\n" in to_email or " " in to_email:

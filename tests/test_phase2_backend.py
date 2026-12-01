@@ -148,12 +148,19 @@ class TestPhase2Backend(unittest.TestCase):
         self.assertIn("timed out", web_portal.pipeline_status["message"])
 
     def test_run_pipeline_requires_admin_token_b10(self):
+        import web_portal
+        with web_portal._pipeline_rate_lock:
+            web_portal._pipeline_requests_by_ip.clear()
+        with web_portal._pipeline_lock:
+            web_portal.pipeline_status = {"running": False, "message": "Idle", "progress": 0}
+
         client = app.test_client()
         with patch.dict(os.environ, {"ADMIN_TOKEN": "secret-admin-token"}):
-            # Missing token -> must return 401
+            # Missing both tokens -> must return 401
+            client.environ_base.pop("HTTP_X_USER_TOKEN", None)
             resp = client.post("/api/run-pipeline", json={"days": 1})
             self.assertEqual(resp.status_code, 401)
-            # With valid token -> accepts request
+            # With valid admin token -> accepts request
             with patch("threading.Thread"):
                 resp2 = client.post(
                     "/api/run-pipeline",

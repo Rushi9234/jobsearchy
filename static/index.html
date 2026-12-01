@@ -2278,17 +2278,17 @@ function ResumeTab({profile,setProfile,showToast,onGoToJobs,pipeline}){
 
   async function findMyJobs(){
     if(!profile){showToast('Upload your resume first','error');return;}
-    if(isOwner()){
-      try {
-        await startPipeline(7);
-        showToast('Searching live jobs for you...','info');
+    try {
+      await startPipeline(7);
+      showToast('Searching live jobs for you...','info');
+      onGoToJobs&&onGoToJobs('running');
+    } catch(err) {
+      if(String(err?.message||'').toLowerCase().includes('already running')){
+        showToast('Scan already running — showing live progress...','info');
         onGoToJobs&&onGoToJobs('running');
-      } catch(err) {
+      } else {
         showToast(err.message || 'Could not reach server', 'error');
       }
-    } else {
-      showToast('Viewing your personalized matches!','success');
-      onGoToJobs&&onGoToJobs('top');
     }
   }
 
@@ -2570,13 +2570,11 @@ function JobsTab({showToast,mode,pipeline}){
               📥 Export CSV
             </button>
           )}
-          {isOwner()&&(
-            <button onClick={()=>setShowEmailBar(s=>!s)}
-              style={{background:'var(--i50)',color:'var(--i700)',border:'1.5px solid var(--i200)',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-              Email me jobs
-            </button>
-          )}
+          <button onClick={()=>setShowEmailBar(s=>!s)}
+            style={{background:'var(--i50)',color:'var(--i700)',border:'1.5px solid var(--i200)',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+            Email me jobs
+          </button>
           <button onClick={async()=>{try{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(safeUrl(r.url),'_blank','noopener,noreferrer');else showToast('No jobs yet!','error');}catch(e){showToast(e.message||'WhatsApp share failed','error');}}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
           <button disabled={pdfLoading} onClick={async()=>{
             setPdfLoading(true);
@@ -3803,25 +3801,19 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
       <div className="div"/>
       <div>
         <div className="rp-title">Scrape Pipeline</div>
-        {isOwner() ? (
-          <div style={{display:'flex',gap:6}}>
-            <button className="run-btn" onClick={run} disabled={status.running} style={{flex:1}}>
-              {status.running?<><span className="spinner"/>Running…</>:(<><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{display:"inline-block",verticalAlign:"-1px",marginRight:6}}><path d="M8 5v14l11-7z"/></svg>Run Pipeline</>)}
-            </button>
-            {status.running&&(
-              <button onClick={handleReset} style={{
-                padding:'0 12px',background:'#fef2f2',color:'#b91c1c',
-                border:'1.5px solid #fca5a5',borderRadius:10,
-                fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'Inter',
-                whiteSpace:'nowrap',flexShrink:0,
-              }}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginRight:4}}><path d="M18 6L6 18M6 6l12 12"/></svg>Reset</button>
-            )}
-          </div>
-        ) : (
-          <div style={{fontSize:11,color:'var(--g500)',lineHeight:1.45,background:'var(--g50)',border:'1px solid var(--g200)',borderRadius:8,padding:'8px 10px'}}>
-            <strong>Automated 4x Daily:</strong> Full external scans run automatically at 08:00, 14:00, 20:00, and 02:00 IST. Admin token required for manual on-demand scans.
-          </div>
-        )}
+        <div style={{display:'flex',gap:6}}>
+          <button className="run-btn" onClick={run} disabled={status.running} style={{flex:1}}>
+            {status.running?<><span className="spinner"/>Running…</>:(<><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" style={{display:"inline-block",verticalAlign:"-1px",marginRight:6}}><path d="M8 5v14l11-7z"/></svg>Run Pipeline</>)}
+          </button>
+          {status.running&&isOwner()&&(
+            <button onClick={handleReset} style={{
+              padding:'0 12px',background:'#fef2f2',color:'#b91c1c',
+              border:'1.5px solid #fca5a5',borderRadius:10,
+              fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'Inter',
+              whiteSpace:'nowrap',flexShrink:0,
+            }}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{display:"inline-block",verticalAlign:"-2px",marginRight:4}}><path d="M18 6L6 18M6 6l12 12"/></svg>Reset</button>
+          )}
+        </div>
         {(status.progress>0||funMsg||status.events?.length>0)&&(
           <div>
             {(status.running||status.progress>0&&status.progress<100)&&(
@@ -3878,15 +3870,11 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
       </div>
       <div className="div"/>
       <div>
-        <div className="rp-title">{isOwner()?'Email & Export':'Export & Share'}</div>
-        {isOwner()&&(
-          <>
-            <input className="inp" placeholder="your@email.com" value={email} onChange={e=>setEmail(e.target.value)} style={{marginBottom:8,fontSize:12,padding:'8px 10px'}}/>
-            <button className="btn btn-s" onClick={sendDigest} disabled={sending} style={{width:'100%',fontSize:12,padding:'8px',marginBottom:6}}>
-              {sending?<span className="spinner spinner-d"/>:'Send Digest'}
-            </button>
-          </>
-        )}
+        <div className="rp-title">Email & Export</div>
+        <input className="inp" placeholder="your@email.com" value={email} onChange={e=>setEmail(e.target.value)} style={{marginBottom:8,fontSize:12,padding:'8px 10px'}}/>
+        <button className="btn btn-s" onClick={sendDigest} disabled={sending} style={{width:'100%',fontSize:12,padding:'8px',marginBottom:6}}>
+          {sending?<span className="spinner spinner-d"/>:'Send Digest'}
+        </button>
         <button disabled={pdfBusy} onClick={async()=>{
           setPdfBusy(true);
           try{
@@ -4084,7 +4072,7 @@ function App(){
       setTab('top');
       // Auto-fill popup email from profile
       if(profile&&profile.email) setPopupEmail(profile.email);
-      if(isOwner()) setTimeout(() => setShowEmailPopup(true), 1500);
+      setTimeout(() => setShowEmailPopup(true), 1500);
       showToast(s.message || 'Pipeline finished!', 'success');
     }
   });
@@ -4252,7 +4240,7 @@ function App(){
                 if(state==="done"){
                   setTab("top");
                   setShowFlashCards(false);
-                  if(isOwner()) setTimeout(()=>setShowEmailPopup(true),1500);
+                  setTimeout(()=>setShowEmailPopup(true),1500);
                   showToast(msg||"✨ Showing your top matches!","success");
                 }
               }}
@@ -4272,19 +4260,18 @@ function App(){
               profile={profile}
               pipeline={pipeline}
               onFindJobs={profile?async()=>{
-                if (isOwner()) {
-                  setTab("all");
-                  setTimeout(()=>setShowFlashCards(true),800);
-                  try {
-                    await pipeline.startPipeline(7);
-                    showToast('Searching jobs...','info');
-                  } catch(err) {
+                setTab("all");
+                setTimeout(()=>setShowFlashCards(true),800);
+                try {
+                  await pipeline.startPipeline(7);
+                  showToast('Searching jobs...','info');
+                } catch(err) {
+                  if(String(err?.message||'').toLowerCase().includes('already running')){
+                    showToast('Scan already running — showing live progress...','info');
+                  } else {
                     setShowFlashCards(false);
                     showToast(err.message || 'Could not reach server', 'error');
                   }
-                } else {
-                  setTab("top");
-                  showToast('Viewing your top personalized matches!','success');
                 }
               }:null}
               findRunning={pipeline.isRunning}
