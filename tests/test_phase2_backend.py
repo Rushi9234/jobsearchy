@@ -351,9 +351,16 @@ class TestPhase2Backend(unittest.TestCase):
         with patch("web_portal._run_scraper", side_effect=mock_run_scraper_fn):
             web_portal.run_pipeline_thread(days=7)
 
-        # Status must not be "Upload resume first!"
+        # Status must not be "Upload resume first!" and must include live telemetry
         self.assertFalse(web_portal.pipeline_status.get("running"))
         self.assertEqual(web_portal.pipeline_status.get("progress"), 100)
+        self.assertEqual(web_portal.pipeline_status.get("stage"), "done")
+        self.assertGreaterEqual(web_portal.pipeline_status.get("raw_found", 0), 1)
+        self.assertEqual(web_portal.pipeline_status.get("sources_done"), web_portal.pipeline_status.get("sources_total"))
+        self.assertIn("Internshala", web_portal.pipeline_status.get("per_source", {}))
+        self.assertEqual(web_portal.pipeline_status["per_source"]["Internshala"]["status"], "done")
+        self.assertEqual(web_portal.pipeline_status["per_source"]["Internshala"]["count"], 1)
+        self.assertTrue(len(web_portal.pipeline_status.get("events", [])) >= 2)
         self.assertNotIn("Upload resume first", web_portal.pipeline_status.get("message", ""))
 
         # Per-user scores for user_c must be persisted

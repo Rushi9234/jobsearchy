@@ -1139,8 +1139,16 @@ function usePipeline(options = {}) {
 
   const status = {
     running: isRunning,
+    stage: lastResult?.stage || (isRunning ? 'scraping' : 'idle'),
     message: statusMessage,
     progress,
+    raw_found: lastResult?.raw_found || 0,
+    accepted_count: lastResult?.accepted_count || 0,
+    new_saved: lastResult?.new_saved || 0,
+    sources_done: lastResult?.sources_done || 0,
+    sources_total: lastResult?.sources_total || 0,
+    per_source: lastResult?.per_source || null,
+    events: lastResult?.events || [],
     scraper_results: lastResult?.scraper_results
   };
 
@@ -2547,15 +2555,28 @@ function JobsTab({showToast,mode,pipeline}){
         </div>
         <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
           {mode==='saved'&&(
-            <a href="/api/export-jobs-csv?type=saved" download className="btn btn-s" style={{fontSize:12,padding:'8px 14px',display:'inline-flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap',textDecoration:'none'}}>
+            <button onClick={async()=>{
+              try{
+                const { blob, disposition } = await api.blob('/api/export-jobs-csv?type=saved');
+                const url=URL.createObjectURL(blob);
+                const a=document.createElement('a');
+                a.href=url;
+                a.download=(disposition.split('filename=')[1]||'JobSearchy_Saved_Jobs.csv').replace(/"/g,'');
+                document.body.appendChild(a);a.click();document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showToast('CSV exported!','success');
+              }catch(e){showToast(e.message||'CSV export failed','error');}
+            }} className="btn btn-s" style={{fontSize:12,padding:'8px 14px',display:'inline-flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap',cursor:'pointer'}}>
               📥 Export CSV
-            </a>
+            </button>
           )}
-          <button onClick={()=>setShowEmailBar(s=>!s)}
-            style={{background:'var(--i50)',color:'var(--i700)',border:'1.5px solid var(--i200)',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-            Email me jobs
-          </button>
+          {isOwner()&&(
+            <button onClick={()=>setShowEmailBar(s=>!s)}
+              style={{background:'var(--i50)',color:'var(--i700)',border:'1.5px solid var(--i200)',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+              Email me jobs
+            </button>
+          )}
           <button onClick={async()=>{try{const r=await api.post('/api/whatsapp-share',{});if(r.url)window.open(safeUrl(r.url),'_blank','noopener,noreferrer');else showToast('No jobs yet!','error');}catch(e){showToast(e.message||'WhatsApp share failed','error');}}} style={{background:'#22c55e',color:'#fff',border:'none',borderRadius:8,padding:'8px 14px',fontSize:12,fontWeight:600,cursor:'pointer',fontFamily:"DM Sans",display:'flex',alignItems:'center',gap:6,flexShrink:0,whiteSpace:'nowrap'}}><svg width="13" height="13" viewBox="0 0 24 24" fill="#fff"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg> WhatsApp</button>
           <button disabled={pdfLoading} onClick={async()=>{
             setPdfLoading(true);
@@ -2626,18 +2647,41 @@ function JobsTab({showToast,mode,pipeline}){
 
       {pipelineActive&&(
         <div style={{
-          background:'linear-gradient(135deg,#fffbeb,#fef3c7)',
-          border:'1.5px solid #fcd34d',borderRadius:10,
-          padding:'10px 14px',marginBottom:10,
-          display:'flex',alignItems:'center',gap:10,
+          background:'linear-gradient(135deg,#eef2ff,#e0e7ff)',
+          border:'1.5px solid #a5b4fc',borderRadius:12,
+          padding:'12px 16px',marginBottom:12,
           animation:'fadeIn .3s ease',
         }}>
-          <div style={{width:8,height:8,borderRadius:'50%',background:'#d97706',animation:'pulse 1.5s ease infinite',flexShrink:0}}/>
-          <div style={{flex:1}}>
-            <span style={{fontSize:12,fontWeight:700,color:'#92400e'}}>Search in progress — </span>
-            <span style={{fontSize:12,color:'#b45309'}}>new jobs will appear automatically when done</span>
+          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,marginBottom:8}}>
+            <div style={{display:'flex',alignItems:'center',gap:8}}>
+              <div style={{width:8,height:8,borderRadius:'50%',background:'#4338ca',animation:'pulse 1.2s ease infinite',flexShrink:0}}/>
+              <span style={{fontSize:12.5,fontWeight:700,color:'#1e1b4b'}}>{pipelineMsg || 'Live scraping in progress...'}</span>
+            </div>
+            <div style={{display:'flex',alignItems:'center',gap:8,fontSize:11,fontWeight:700,color:'#4338ca'}}>
+              <span>{pipe.status?.raw_found || 0} scraped</span>
+              {pipe.status?.sources_total > 0 && (
+                <span>· {pipe.status.sources_done}/{pipe.status.sources_total} sources</span>
+              )}
+              <span>· {pipe.progress || 0}%</span>
+            </div>
           </div>
-          <span style={{fontSize:10,color:'#d97706',fontWeight:500}}>{pipelineMsg.replace(/Scraping |last \d+ days\.\.\./g,'').trim()||'Working...'}</span>
+          <div style={{height:5,background:'rgba(67,56,202,.15)',borderRadius:99,overflow:'hidden',marginBottom:pipe.status?.per_source?8:0}}>
+            <div style={{height:'100%',width:`${pipe.progress || 5}%`,background:'linear-gradient(90deg,#4338ca,#6366f1)',borderRadius:99,transition:'width .4s ease'}}/>
+          </div>
+          {pipe.status?.per_source && (
+            <div style={{display:'flex',flexWrap:'wrap',gap:5}}>
+              {Object.entries(pipe.status.per_source).map(([srcName, info])=>(
+                <span key={srcName} style={{
+                  fontSize:10.5,fontWeight:600,padding:'2px 8px',borderRadius:99,
+                  background:info.status==='done'?(info.count>0?'#dcfce7':'#f1f5f9'):info.status==='running'?'#fff':'#fee2e2',
+                  color:info.status==='done'?(info.count>0?'#15803d':'#64748b'):info.status==='running'?'#4338ca':'#b91c1c',
+                  border:'1px solid rgba(0,0,0,0.06)'
+                }}>
+                  {info.status==='running'?'⟳ ':info.status==='done'?'✓ ':'✕ '}{srcName}{info.status==='done'?` (${info.count})`:''}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <div className="fb">
@@ -3638,7 +3682,12 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
   const funRef=useRef();
   const [email,setEmail]=useState(profile?.email||'');
   const [sending,setSending]=useState(false);
+  const [pdfBusy,setPdfBusy]=useState(false);
   const [days,setDays]=useState(()=>Number(safeGetStorage('jobsearchy_search_days', 7)));
+
+  useEffect(()=>{
+    if(profile?.email && !email) setEmail(profile.email);
+  },[profile?.email]);
 
   function changeDays(val){
     const v=Number(val);
@@ -3709,6 +3758,10 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
   }
 
   async function sendDigest(){
+    if(!email || !email.includes('@')){
+      showToast('Enter a valid email address','error');
+      return;
+    }
     setSending(true);
     try {
       const r=await api.post('/api/send-digest',{email,days});
@@ -3769,29 +3822,32 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
             <strong>Automated 4x Daily:</strong> Full external scans run automatically at 08:00, 14:00, 20:00, and 02:00 IST. Admin token required for manual on-demand scans.
           </div>
         )}
-        {(status.progress>0||funMsg)&&(
+        {(status.progress>0||funMsg||status.events?.length>0)&&(
           <div>
-            {funMsg&&(
-              <div style={{
-                marginTop:8,padding:'9px 12px',
-                background:'linear-gradient(135deg,#eef2ff,#e0e7ff)',
-                border:'1px solid #c7d2fe',borderRadius:9,
-                fontSize:11,color:'#3730a3',fontWeight:500,
-                textAlign:'center',animation:'fadeIn .4s ease',
-              }}>{funMsg}</div>
-            )}
-            {status.progress>0&&status.progress<100&&(
-              <div style={{marginTop:8}}>
-                <div style={{display:'flex',justifyContent:'space-between',fontSize:10,color:'var(--g400)',marginBottom:4}}>
-                  <span style={{flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{status.message}</span>
+            {(status.running||status.progress>0&&status.progress<100)&&(
+              <div style={{marginTop:8,background:'var(--g50)',border:'1px solid var(--g200)',borderRadius:9,padding:'9px 10px'}}>
+                <div style={{display:'flex',justifyContent:'space-between',fontSize:10,color:'var(--g500)',marginBottom:4}}>
+                  <span style={{flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontWeight:600}}>{status.message||funMsg||'Working...'}</span>
                   <span style={{fontWeight:700,color:'var(--i600)',marginLeft:6}}>{status.progress}%</span>
                 </div>
                 <div className="pb"><div className="pbf" style={{width:`${status.progress}%`}}/></div>
+                <div style={{display:'flex',justifyContent:'space-between',fontSize:10,color:'var(--g400)',marginTop:6}}>
+                  <span>Scraped: <strong style={{color:'var(--g700)'}}>{status.raw_found||0}</strong></span>
+                  <span>Sources: <strong style={{color:'var(--g700)'}}>{status.sources_done||0}/{status.sources_total||8}</strong></span>
+                </div>
+                {status.events?.length>0&&(
+                  <div style={{marginTop:6,paddingTop:6,borderTop:'1px dashed var(--g200)',fontSize:10,color:'var(--i700)',fontWeight:500,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>
+                    {status.events[status.events.length-1]}
+                  </div>
+                )}
               </div>
             )}
             {!status.running&&status.scraper_results&&(
               <div style={{marginTop:10,background:'var(--g50)',border:'1px solid var(--g200)',borderRadius:9,padding:'10px 12px'}}>
-                <div style={{fontSize:10,fontWeight:700,color:'var(--g400)',textTransform:'uppercase',letterSpacing:'.5px',marginBottom:7}}>Scraper Results</div>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:7}}>
+                  <span style={{fontSize:10,fontWeight:700,color:'var(--g400)',textTransform:'uppercase',letterSpacing:'.5px'}}>Scraper Results</span>
+                  <span style={{fontSize:10,fontWeight:700,color:'var(--i600)'}}>{status.raw_found||Object.values(status.scraper_results).reduce((a,b)=>a+b,0)} raw · {status.new_saved||0} new</span>
+                </div>
                 {Object.entries(status.scraper_results).map(([name,count])=>(
                   <div key={name} style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}}>
                     <span style={{fontSize:11,color:'var(--g600)'}}>{name}</span>
@@ -3822,15 +3878,37 @@ function PipelinePanel({showToast,onFindJobs,findRunning,profile,pipeline}){
       </div>
       <div className="div"/>
       <div>
-        <div className="rp-title">Email Results</div>
-        <input className="inp" placeholder="your@email.com" value={email} onChange={e=>setEmail(e.target.value)} style={{marginBottom:8,fontSize:12,padding:'8px 10px'}}/>
-        <button className="btn btn-s" onClick={sendDigest} disabled={sending} style={{width:'100%',fontSize:12,padding:'8px',marginBottom:6}}>
-          {sending?<span className="spinner spinner-d"/>:'Send Digest'}
+        <div className="rp-title">{isOwner()?'Email & Export':'Export & Share'}</div>
+        {isOwner()&&(
+          <>
+            <input className="inp" placeholder="your@email.com" value={email} onChange={e=>setEmail(e.target.value)} style={{marginBottom:8,fontSize:12,padding:'8px 10px'}}/>
+            <button className="btn btn-s" onClick={sendDigest} disabled={sending} style={{width:'100%',fontSize:12,padding:'8px',marginBottom:6}}>
+              {sending?<span className="spinner spinner-d"/>:'Send Digest'}
+            </button>
+          </>
+        )}
+        <button disabled={pdfBusy} onClick={async()=>{
+          setPdfBusy(true);
+          try{
+            const { blob, disposition } = await api.blob(`/api/export-digest-pdf?days=${days}`);
+            const url=URL.createObjectURL(blob);
+            const a=document.createElement('a');
+            a.href=url;
+            a.download=disposition.split('filename=')[1]||'JobSearchy_Digest.pdf';
+            document.body.appendChild(a);a.click();document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('PDF downloaded!','success');
+          }catch(e){showToast(e.message||'PDF download failed','error');}
+          finally{setPdfBusy(false);}
+        }} style={{width:'100%',padding:'8px',fontSize:12,fontWeight:600,background:'#dc2626',color:'#fff',border:'none',borderRadius:10,cursor:pdfBusy?'not-allowed':'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:6,fontFamily:'Inter',marginBottom:6,opacity:pdfBusy?0.7:1}}>
+          {pdfBusy?'Generating PDF...':'Download PDF Digest'}
         </button>
         <button onClick={async()=>{
-          const r=await api.post('/api/whatsapp-share',{});
-          if(r.url){window.open(safeUrl(r.url),'_blank');}
-          else showToast('No jobs to share yet','error');
+          try{
+            const r=await api.post('/api/whatsapp-share',{});
+            if(r.url){window.open(safeUrl(r.url),'_blank','noopener,noreferrer');}
+            else showToast('No jobs to share yet','error');
+          }catch(err){showToast(err.message||'Share failed','error');}
         }} style={{width:'100%',padding:'8px',fontSize:12,fontWeight:600,background:'#22c55e',color:'#fff',border:'none',borderRadius:10,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:6,fontFamily:'Inter'}}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="#fff" style={{flexShrink:0}}><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.119.553 4.107 1.523 5.832L.043 23.25l5.562-1.453A11.942 11.942 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.891 0-3.659-.505-5.186-1.388l-.371-.22-3.302.863.882-3.223-.242-.389A9.937 9.937 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg>
     Share on WhatsApp
@@ -3951,16 +4029,16 @@ function SettingsTab({showToast}){
           </div>
         </div>
 
-        <div style={{background:'var(--w100,#fef3c7)',border:'1px solid var(--w300,#fde68a)',color:'var(--w800,#92400e)',borderRadius:8,padding:'12px 16px',fontSize:13,lineHeight:1.5,marginBottom:20}}>
-          <strong>Single-User Instance:</strong> JobSearchy is currently configured for a single administrator/user. Profiles and resumes uploaded here are tied to this instance.
+        <div style={{background:'var(--i50,#eff6ff)',border:'1px solid var(--i200,#bfdbfe)',color:'var(--i800,#1e40af)',borderRadius:8,padding:'12px 16px',fontSize:13,lineHeight:1.5,marginBottom:20}}>
+          <strong>Multi-User Private Sessions:</strong> Every visitor gets an isolated private session for their resume, match scores, saved jobs, and application tracker. You do <strong>not</strong> need an Admin Token to use JobSearchy.
         </div>
 
         <div style={{display:'flex',flexDirection:'column',gap:8}}>
           <label style={{fontSize:13,fontWeight:600,color:'var(--text,#0f172a)'}}>
-            Admin Secret Token (ADMIN_TOKEN)
+            Owner Admin Token (Optional — ADMIN_TOKEN)
           </label>
           <div style={{fontSize:12,color:'var(--muted,#64748b)',marginBottom:4}}>
-            Matches the <code>ADMIN_TOKEN</code> environment variable configured in production. Required to access candidate profile, upload resumes, chat with Joby Copilot, and trigger email digests.
+            Only needed by the deployment owner (matches <code>ADMIN_TOKEN</code> env var) to trigger on-demand scrape pipelines and send email digests.
           </div>
           <div style={{display:'flex',gap:10}}>
             <input
@@ -4006,7 +4084,7 @@ function App(){
       setTab('top');
       // Auto-fill popup email from profile
       if(profile&&profile.email) setPopupEmail(profile.email);
-      setTimeout(() => setShowEmailPopup(true), 1500);
+      if(isOwner()) setTimeout(() => setShowEmailPopup(true), 1500);
       showToast(s.message || 'Pipeline finished!', 'success');
     }
   });
@@ -4170,10 +4248,11 @@ function App(){
             {tab==='resume'&&<ResumeTab profile={profile} setProfile={setProfile} showToast={showToast} pipeline={pipeline}
               onGoToJobs={(state,msg)=>{
                 if(state==="running"){setTab("all");setTimeout(()=>setShowFlashCards(true),800);}
+                if(state==="top"){setTab("top");}
                 if(state==="done"){
                   setTab("top");
                   setShowFlashCards(false);
-                  setTimeout(()=>setShowEmailPopup(true),1500);
+                  if(isOwner()) setTimeout(()=>setShowEmailPopup(true),1500);
                   showToast(msg||"✨ Showing your top matches!","success");
                 }
               }}

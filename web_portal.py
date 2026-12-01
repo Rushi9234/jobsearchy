@@ -602,14 +602,28 @@ def run_pipeline_thread(days=7):
     run_id = str(uuid.uuid4())
     threading.Thread(target=_pipeline_watchdog, args=(run_id, 600.0), daemon=True).start()
 
-    pipeline_status = {"run_id": run_id, "running": True, "message": "Loading profiles...", "progress": 5}
+    pipeline_status = {
+        "run_id": run_id,
+        "running": True,
+        "stage": "loading",
+        "message": "Loading profiles...",
+        "progress": 5,
+        "raw_found": 0,
+        "accepted_count": 0,
+        "new_saved": 0,
+        "sources_done": 0,
+        "sources_total": 0,
+        "per_source": {},
+        "scraper_results": {},
+        "events": ["Loading candidate profiles..."],
+    }
     try:
         profiles = get_all_user_profiles()
         if not profiles:
             legacy = _get_active_profile()
             profiles = [(_get_current_user()["id"], legacy)] if legacy else []
         if not profiles:
-            pipeline_status = {"run_id": run_id, "running": False, "message": "Upload resume first!", "progress": 0}
+            pipeline_status = {"run_id": run_id, "running": False, "stage": "error", "message": "Upload resume first!", "progress": 0}
             return
 
         # Union keywords across all uploaded profiles (cap at 12)
@@ -622,9 +636,6 @@ def run_pipeline_thread(days=7):
         if not keywords:
             keywords = ["software engineer", "developer", "intern"]
         print(f"[Pipeline] Using personalized keywords for {len(profiles)} user(s): {keywords}")
-
-        pipeline_status["message"]  = f"Scraping 8 sources with: {', '.join(keywords[:3])}..."
-        pipeline_status["progress"] = 15
 
         enable_linkedin = os.getenv("ENABLE_LINKEDIN", "1").strip().lower() not in ("0", "false", "no")
         enable_openjobs = os.getenv("ENABLE_OPENJOBS", "1").strip().lower() not in ("0", "false", "no")
@@ -651,9 +662,21 @@ def run_pipeline_thread(days=7):
         else:
             logger.info("[Pipeline] OpenJobs scraper disabled via ENABLE_OPENJOBS=0")
 
+        total_sources = len(scraper_configs)
+        per_source = {name: {"status": "running", "count": 0} for name, _, _, _ in scraper_configs}
+        events = [f"Scraping {total_sources} platforms for: {', '.join(keywords[:3])}..."]
+        pipeline_status.update({
+            "stage": "scraping",
+            "message": f"Scraping {total_sources} sources with: {', '.join(keywords[:3])}...",
+            "progress": 15,
+            "sources_total": total_sources,
+            "per_source": dict(per_source),
+            "events": list(events),
+        })
+
         all_jobs = []
         scraper_results = {}
-        progress_step = 40 / len(scraper_configs)
+        progress_step = 40 / max(1, total_sources)
 
         executor = ThreadPoolExecutor(max_workers=8)
         try:
@@ -667,36 +690,55 @@ def run_pipeline_thread(days=7):
                     name = future_to_name[future]
                     try:
                         jobs = future.result()
-                        scraper_results[name] = len(jobs)
+                        cnt = len(jobs)
+                        scraper_results[name] = cnt
+                        per_source[name] = {"status": "done", "count": cnt}
                         all_jobs.extend(jobs)
-                        print(f"[Pipeline] {name}: {len(jobs)} jobs")
+                        events.append(f"✓ {name}: {cnt} listings")
+                        print(f"[Pipeline] {name}: {cnt} jobs")
                     except Exception as e:
                         scraper_results[name] = 0
+                        per_source[name] = {"status": "error", "count": 0}
+                        events.append(f"✕ {name}: failed")
                         print(f"[Pipeline] {name} failed: {e}")
                     completed += 1
-                    pipeline_status["message"]  = f"Scraped {name} ({completed}/{len(scraper_configs)})..."
-                    pipeline_status["progress"] = int(15 + completed * progress_step)
+                    pipeline_status.update({
+                        "message": f"Scraped {name} ({completed}/{total_sources}) — {len(all_jobs)} jobs found...",
+                        "progress": int(15 + completed * progress_step),
+                        "raw_found": len(all_jobs),
+                        "sources_done": completed,
+                        "per_source": dict(per_source),
+                        "scraper_results": dict(scraper_results),
+                        "events": events[-8:],
+                    })
             except TimeoutError:
                 for future, name in future_to_name.items():
                     if not future.done():
                         future.cancel()
                         scraper_results[name] = 0
+                        per_source[name] = {"status": "timeout", "count": 0}
+                        events.append(f"⏱ {name}: timed out")
                         print(f"[Pipeline] {name} timed out after 90s")
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
-
         summary = " | ".join(f"{k}:{v}" for k, v in scraper_results.items())
         print(f"[Pipeline] Totals — {summary}")
-        pipeline_status["message"]  = f"Found {len(all_jobs)} raw jobs across all sources..."
-        pipeline_status["progress"] = 60
+        events.append(f"Filtering {len(all_jobs)} raw listings...")
+        pipeline_status.update({
+            "stage": "filtering",
+            "message": f"Filtering {len(all_jobs)} raw jobs...",
+            "progress": 62,
+            "raw_found": len(all_jobs),
+            "per_source": dict(per_source),
+            "scraper_results": dict(scraper_results),
+            "events": events[-8:],
+        })
         try:
             touch_last_seen(all_jobs)
         except Exception as e:
             logger.warning("[Pipeline] touch_last_seen failed: %s", e)
 
-        pipeline_status["message"]  = f"Filtering {len(all_jobs)} jobs..."
-        pipeline_status["progress"] = 65
         accepted, rejected = filter_jobs(all_jobs)
 
         # Fast deduplication by (jid, src) tuple
@@ -714,8 +756,14 @@ def run_pipeline_thread(days=7):
 
         unseen_accepted = filter_unseen(deduped_accepted)
 
-        pipeline_status["message"]  = f"AI scoring + coverage for {len(unseen_accepted)} jobs..."
-        pipeline_status["progress"] = 75
+        events.append(f"Scoring {len(unseen_accepted)} new matches...")
+        pipeline_status.update({
+            "stage": "scoring",
+            "message": f"AI scoring + coverage for {len(unseen_accepted)} jobs...",
+            "progress": 75,
+            "accepted_count": len(deduped_accepted),
+            "events": events[-8:],
+        })
         primary_profile = profiles[0][1]
         result = batch_score_and_coverage(dict(primary_profile), unseen_accepted)
         scored_jobs = result if (result and isinstance(result[0], dict)) else [
@@ -726,8 +774,13 @@ def run_pipeline_thread(days=7):
             if "score" in job and "match_score" not in job:
                 job["match_score"] = job["score"]
 
-        pipeline_status["message"]  = "Saving to database..."
-        pipeline_status["progress"] = 90
+        events.append(f"Saving {len(scored_jobs)} jobs to database...")
+        pipeline_status.update({
+            "stage": "saving",
+            "message": "Saving to database...",
+            "progress": 90,
+            "events": events[-8:],
+        })
         new_count = insert_jobs(scored_jobs)
 
         all_seen = [(str(j.get("job_id") or j.get("id")), str(j.get("source")), None) for j in scored_jobs if (j.get("job_id") or j.get("id"))]
@@ -752,17 +805,26 @@ def run_pipeline_thread(days=7):
                 logger.warning(f"[Pipeline] Failed to score/save for user {uid}: {e}")
 
         sources_with_hits = len([v for v in scraper_results.values() if v > 0])
+        events.append(f"Done! {new_count} new jobs saved ({len(all_jobs)} scraped).")
         pipeline_status = {
             "run_id":          run_id,
             "running":         False,
-            "message":         f"Done! {new_count} new jobs added from {sources_with_hits}/8 sources.",
+            "stage":           "done",
+            "message":         f"Done! {new_count} new jobs added from {sources_with_hits}/{total_sources} sources.",
             "progress":        100,
+            "raw_found":       len(all_jobs),
+            "accepted_count":  len(deduped_accepted),
+            "new_saved":       new_count,
+            "sources_done":    total_sources,
+            "sources_total":   total_sources,
+            "per_source":      per_source,
             "scraper_results": scraper_results,
             "keywords_used":   keywords,
+            "events":          events[-8:],
         }
     except Exception:
         logger.exception("[Pipeline] run failed")
-        pipeline_status = {"run_id": run_id, "running": False, "message": "Error: pipeline failed", "progress": 0}
+        pipeline_status = {"run_id": run_id, "running": False, "stage": "error", "message": "Error: pipeline failed", "progress": 0}
 
 
 
@@ -1327,7 +1389,13 @@ def export_jobs_csv():
         writer.writerow(["Title", "Company", "Location", "Match Score (%)", "Source", "Duration", "Stipend", "URL", "Date Scraped"])
         with get_conn() as conn:
             if export_type == "saved":
-                rows = conn.execute("SELECT j.title, j.company, j.location, j.match_score, j.source, j.duration, j.stipend, j.url, j.scraped_at FROM jobs j JOIN user_saved s ON s.job_id=j.id WHERE s.user_id=? ORDER BY j.match_score DESC", (uid,)).fetchall()
+                rows = conn.execute(
+                    "SELECT j.title, j.company, j.location, COALESCE(js.match_score, j.match_score) AS match_score, j.source, j.duration, j.stipend, j.url, j.scraped_at "
+                    "FROM jobs j JOIN user_saved s ON s.job_id=j.id "
+                    "LEFT JOIN job_scores js ON js.job_id=j.id AND js.user_id=? "
+                    "WHERE s.user_id=? ORDER BY COALESCE(js.match_score, j.match_score) DESC",
+                    (uid, uid),
+                ).fetchall()
             else:
                 rows = get_jobs_filtered(user_id=uid, limit=500)
             for r in rows:
