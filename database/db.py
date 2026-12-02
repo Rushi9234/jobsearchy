@@ -1150,17 +1150,23 @@ def get_jobs_filtered(
     from datetime import datetime, timedelta
 
     cutoff_14d = (datetime.now() - timedelta(days=14)).isoformat()
-    query = """
+    if user_id is not None:
+        saved_clause = "id IN (SELECT job_id FROM user_saved WHERE user_id = ?)"
+        params: list[Any] = [min_score, user_id, cutoff_14d]
+    else:
+        saved_clause = "id IN (SELECT job_id FROM user_saved)"
+        params = [min_score, cutoff_14d]
+
+    query = f"""
         SELECT * FROM jobs
         WHERE match_score >= ?
           AND (is_saved = 1
-               OR id IN (SELECT job_id FROM user_saved)
+               OR {saved_clause}
                OR COALESCE(last_seen_at, scraped_at) >= ?
                OR source LIKE '%pmis%'
                OR source LIKE '%portal%'
                OR source LIKE '%static%')
     """
-    params: list[Any] = [min_score, cutoff_14d]
 
     if not include_hidden:
         if user_id is not None:

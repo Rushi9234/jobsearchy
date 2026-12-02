@@ -490,13 +490,46 @@ def _overlay_user_scores(uid: int, jobs: list) -> list:
     return jobs
 
 
-# ── Get profile ───────────────────────────────────────────────────────────────
-@app.route("/api/profile", methods=["GET"])
+# ── Get / Clear / Demo profile ──────────────────────────────────────────────
+@app.route("/api/profile", methods=["GET", "DELETE"])
 def get_profile():
-    profile = _get_active_profile()
+    uid = _get_current_user()["id"]
+    if request.method == "DELETE":
+        _save_active_profile({}, uid)
+        return jsonify({"ok": True, "cleared": True})
+    profile = _get_active_profile(uid)
     if not profile:
         return jsonify({"error": "No profile found"}), 404
     return jsonify(profile)
+
+
+@app.route("/api/profile/demo", methods=["POST"])
+def load_demo_profile():
+    """Persist a demo profile for the current visitor so server AI/matching endpoints work."""
+    uid = _get_current_user()["id"]
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not body.get("skills"):
+        return jsonify({"error": "Invalid demo profile payload"}), 400
+    allowed = {
+        "name": str(body.get("name") or "Demo Candidate")[:120],
+        "email": str(body.get("email") or "")[:120],
+        "college": str(body.get("college") or "")[:160],
+        "current_course": str(body.get("current_course") or "")[:120],
+        "year_of_study": str(body.get("year_of_study") or "")[:60],
+        "skills": body.get("skills"),
+        "projects": body.get("projects") if isinstance(body.get("projects"), list) else [],
+        "experience": body.get("experience") if isinstance(body.get("experience"), list) else [],
+        "summary": body.get("summary") if isinstance(body.get("summary"), dict) else {},
+        "is_demo": True,
+    }
+    if not allowed["summary"].get("all_skills"):
+        allowed["summary"]["all_skills"] = flatten_skills(allowed["skills"])
+    _save_active_profile(allowed, uid)
+    try:
+        threading.Thread(target=_rescore_all_jobs, args=(allowed, uid), daemon=True).start()
+    except Exception:
+        pass
+    return jsonify({"ok": True, "profile": allowed})
 
 
 # ── Dynamic Career GPS ────────────────────────────────────────────────────────
@@ -1553,8 +1586,6 @@ def hide_job(job_id):
         return jsonify({"error": "Job not found"}), 404
     uid = _get_current_user()["id"]
     record_feedback(str(job["id"]), "hide", uid)
-    if job.get("job_id") and str(job["job_id"]) != str(job["id"]):
-        record_feedback(str(job["job_id"]), "hide", uid)
     return jsonify({"success": True, "hidden": True, "job_id": job["id"]})
 
 
