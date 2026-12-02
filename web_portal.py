@@ -133,7 +133,7 @@ def _set_user_rescore_status(user_id: int, status: dict) -> None:
         rescore_status = status
 
 # Rate limiting for sensitive operations
-_digest_call_timestamps = []
+_digest_call_timestamps = {}
 _digest_lock = threading.Lock()
 
 _llm_rate_limit_lock = threading.Lock()
@@ -454,8 +454,8 @@ def _get_active_profile(user_id: int = None) -> dict:
     profile = get_user_profile(user["id"])
     if profile:
         return profile
-    # One-time migration fallback for legacy default single-user profile.json
-    if (user.get("token") in (None, "default")) and os.path.exists("profile.json"):
+    # One-time migration fallback ONLY for the legacy default single-user token
+    if user.get("token") == "default" and os.path.exists("profile.json"):
         try:
             with open("profile.json", "r", encoding="utf-8") as f:
                 legacy = json.load(f)
@@ -470,6 +470,24 @@ def _get_active_profile(user_id: int = None) -> dict:
 def _save_active_profile(profile: dict, user_id: int = None) -> None:
     uid = user_id if user_id is not None else _get_current_user()["id"]
     save_user_profile(uid, profile)
+
+
+def _overlay_user_scores(uid: int, jobs: list) -> list:
+    if not jobs:
+        return jobs
+    qids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
+    qids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
+    if qids:
+        try:
+            scores_map = get_user_job_scores_map(uid, qids)
+            for j in jobs:
+                us = scores_map.get(str(j.get("id"))) or scores_map.get(str(j.get("job_id")))
+                if us is not None:
+                    j["score"] = us["score"]
+                    j["match_score"] = us["score"]
+        except Exception as e:
+            logger.warning("[user_scores] overlay failed: %s", e)
+    return jobs
 
 
 # ── Get profile ───────────────────────────────────────────────────────────────
@@ -488,9 +506,10 @@ def get_career_gps():
     Returns dynamic, personalized career trajectory data, role paths,
     skill gaps from active jobs in DB, and a 7-day action plan.
     """
-    profile = _get_active_profile()
+    uid = _get_current_user()["id"]
+    profile = _get_active_profile(uid)
     try:
-        jobs = get_all_jobs(limit=300)
+        jobs = _overlay_user_scores(uid, get_all_jobs(limit=300))
     except Exception as e:
         logger.warning(f"[CareerGPS] Failed to load jobs from DB: {e}")
         jobs = []
@@ -512,9 +531,13 @@ def joby_chat():
     if err:
         return err
 
-    body = request.get_json(silent=True) or {}
-    message = body.get("message", "").strip()
-    history = body.get("history", [])
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
+    raw_msg = body.get("message", "")
+    message = raw_msg.strip() if isinstance(raw_msg, str) else ""
+    raw_history = body.get("history", [])
+    history = [h for h in raw_history if isinstance(h, dict)] if isinstance(raw_history, list) else []
 
     if len(message) > 500:
         return jsonify({"ok": False, "error": "input too long (max 500)"}), 400
@@ -522,14 +545,17 @@ def joby_chat():
     if not message:
         return jsonify({"error": "Empty message", "status": "error"}), 400
 
-    profile = _get_active_profile()
+    uid = _get_current_user()["id"]
+    profile = _get_active_profile(uid)
     try:
-        top_jobs = get_top_jobs(limit=5, min_score=40.0)
+        top_jobs = _overlay_user_scores(uid, get_top_jobs(limit=20, min_score=0.0))
+        top_jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+        top_jobs = top_jobs[:5]
     except Exception:
         top_jobs = []
 
     try:
-        jobs = get_all_jobs(limit=100)
+        jobs = _overlay_user_scores(uid, get_all_jobs(limit=100))
     except Exception:
         jobs = []
 
@@ -1255,7 +1281,8 @@ def get_jobs():
 @app.route("/api/jobs/<int:job_id>/coverage", methods=["GET"])
 def get_job_coverage(job_id):
     """Get coverage score for a single job."""
-    profile = _get_active_profile()
+    uid = _get_current_user()["id"]
+    profile = _get_active_profile(uid)
     if not profile:
         return jsonify({"error": "No profile"}), 400
     profile_skills = (
@@ -1283,7 +1310,9 @@ def job_fit_breakdown(job_id):
 
     cov = coverage_score(profile_skills, job)
     explanation = matcher_explain(profile, job)
-    user_sc = get_user_job_score(user["id"], str(job.get("id")))
+    qids = [str(job.get("id"))] + ([str(job.get("job_id"))] if job.get("job_id") else [])
+    smap = get_user_job_scores_map(user["id"], qids)
+    user_sc = smap.get(str(job.get("id"))) or smap.get(str(job.get("job_id")))
     display_score = round(user_sc["score"]) if user_sc else round(job.get("match_score") or 0)
     return jsonify({
         "job_id": job.get("id"),
@@ -1343,7 +1372,8 @@ def generate_pitch():
                 except Exception:
                     pass
 
-    profile = _get_active_profile()
+    uid = _get_current_user()["id"]
+    profile = _get_active_profile(uid)
     name = profile.get("name") or "Candidate"
     skills = profile.get("skills") or []
     if isinstance(skills, dict):
@@ -1458,19 +1488,12 @@ def export_jobs_csv():
         filename = "JobSearchy_Applications_Tracker.csv"
     else:
         writer.writerow(["Title", "Company", "Location", "Match Score (%)", "Source", "Duration", "Stipend", "URL", "Date Scraped"])
-        with get_conn() as conn:
-            if export_type == "saved":
-                rows = conn.execute(
-                    "SELECT j.title, j.company, j.location, COALESCE(js.match_score, j.match_score) AS match_score, j.source, j.duration, j.stipend, j.url, j.scraped_at "
-                    "FROM jobs j JOIN user_saved s ON s.job_id=j.id "
-                    "LEFT JOIN job_scores js ON js.job_id=j.id AND js.user_id=? "
-                    "WHERE s.user_id=? ORDER BY COALESCE(js.match_score, j.match_score) DESC",
-                    (uid, uid),
-                ).fetchall()
-            else:
-                rows = get_jobs_filtered(user_id=uid, limit=500)
-            for r in rows:
-                writer.writerow([_csv_safe(r["title"]), _csv_safe(r["company"] or ""), _csv_safe(r["location"] or ""), round(r["match_score"] or 0), _csv_safe(r["source"]), _csv_safe(r["duration"] or ""), _csv_safe(r["stipend"] or ""), _csv_safe(r["url"]), _csv_safe(r["scraped_at"] or "")])
+        if export_type == "saved":
+            rows = get_saved_jobs(user_id=uid)
+        else:
+            rows = _overlay_user_scores(uid, get_jobs_filtered(user_id=uid, limit=500))
+        for r in rows:
+            writer.writerow([_csv_safe(r["title"]), _csv_safe(r["company"] or ""), _csv_safe(r["location"] or ""), round(r.get("score") or r.get("match_score") or 0), _csv_safe(r["source"]), _csv_safe(r["duration"] or ""), _csv_safe(r["stipend"] or ""), _csv_safe(r["url"]), _csv_safe(r["scraped_at"] or "")])
         filename = f"JobSearchy_{export_type.capitalize()}_Jobs.csv"
 
     output.seek(0)
@@ -1627,22 +1650,34 @@ def _get_digest_jobs(uid: int, days: Optional[int] = None, limit: int = 25) -> l
 # ── Send email digest ─────────────────────────────────────────────────────────
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
-    # S1 Rate Limit: Maximum 3 calls per hour
+    # S1 Rate Limit: Maximum 3 calls per hour per user/IP
+    uid = _get_current_user()["id"]
+    rate_key = f"{uid}:{request.remote_addr or 'unknown'}"
     now = time.time()
     with _digest_lock:
-        _digest_call_timestamps[:] = [t for t in _digest_call_timestamps if now - t < 3600]
-        if len(_digest_call_timestamps) >= 3:
+        if len(_digest_call_timestamps) > 2000:
+            _digest_call_timestamps.clear()
+        bucket = [t for t in _digest_call_timestamps.get(rate_key, []) if now - t < 3600]
+        if len(bucket) >= 3:
+            _digest_call_timestamps[rate_key] = bucket
             return jsonify({"ok": False, "error": "rate limit exceeded: max 3 calls per hour"}), 429
-        _digest_call_timestamps.append(now)
+        bucket.append(now)
+        _digest_call_timestamps[rate_key] = bucket
 
     try:
         data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            data = {}
         days = data.get("days", None)
-        uid = _get_current_user()["id"]
-        days_val = int(days) if days is not None else None
+        days_val = None
+        if days is not None and str(days).strip() != "":
+            try:
+                days_val = int(days)
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": "Invalid days parameter"}), 400
         jobs = _get_digest_jobs(uid, days=days_val, limit=25)
 
-        profile_data = _get_active_profile()
+        profile_data = _get_active_profile(uid)
 
         user_name  = profile_data.get("name", "there")
         all_skills = profile_data.get("summary", {}).get("all_skills", []) or \
@@ -1796,13 +1831,14 @@ def whatsapp_share():
     phone = str(raw_phone).strip().replace(" ", "").replace("-", "") if raw_phone is not None else ""
     if phone and not re.match(r"^\+?\d{7,15}$", phone):
         return jsonify({"error": "invalid phone number"}), 400
-    jobs  = get_top_jobs(limit=5)
+    uid = _get_current_user()["id"]
+    jobs = _get_digest_jobs(uid, days=7, limit=5)
     if not jobs:
         return jsonify({"error": "No top jobs to share"}), 400
 
     lines = ["🔍 *JobSearchy — Your Top Job Matches*\n"]
     for i, j in enumerate(jobs, 1):
-        score = j.get("match_score", 0)
+        score = float(j.get("score") or j.get("match_score") or 0)
         lines.append(
             f"*{i}. {j.get('title','?')}*\n"
             f"🏢 {j.get('company','?')} | 📍 {j.get('location','?')}\n"
@@ -1867,7 +1903,8 @@ def flashcards_for_profile():
     Returns flashcards for every skill in the user's profile.
     Each flashcard is cached, so repeat calls are instant and free.
     """
-    profile = _get_active_profile()
+    uid = _get_current_user()["id"]
+    profile = _get_active_profile(uid)
     if not profile:
         return jsonify({"error": "No profile. Upload resume first."}), 400
     if not GEMINI_ENABLED:
@@ -1905,7 +1942,9 @@ def explain_job_score(job_id):
         return jsonify({"error": "Job not found"}), 404
 
     details = matcher_explain(profile, job)
-    user_sc = get_user_job_score(user["id"], str(job.get("id")))
+    qids = [str(job.get("id"))] + ([str(job.get("job_id"))] if job.get("job_id") else [])
+    smap = get_user_job_scores_map(user["id"], qids)
+    user_sc = smap.get(str(job.get("id"))) or smap.get(str(job.get("job_id")))
     if user_sc:
         details["total_score"] = round(user_sc["score"])
 

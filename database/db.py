@@ -1275,7 +1275,19 @@ def get_saved_jobs(user_id: int = 1, db_path: Optional[str] = None) -> list[dict
             "SELECT j.* FROM jobs j JOIN user_saved s ON s.job_id=j.id WHERE s.user_id=? ORDER BY j.match_score DESC",
             (user_id,)
         ).fetchall()
-        return [dict(r) for r in rows]
+        jobs = [dict(r) for r in rows]
+    if jobs:
+        qids = [str(j["id"]) for j in jobs if j.get("id") is not None]
+        qids += [str(j["job_id"]) for j in jobs if j.get("job_id")]
+        scores_map = get_user_job_scores_map(user_id, qids, db_path=db_path)
+        for j in jobs:
+            j["is_saved"] = 1
+            us = scores_map.get(str(j.get("id"))) or scores_map.get(str(j.get("job_id")))
+            if us is not None:
+                j["score"] = us["score"]
+                j["match_score"] = us["score"]
+        jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
+    return jobs
 
 
 def mark_notified(job_ids: list, db_path: Optional[str] = None) -> None:

@@ -12,7 +12,7 @@ import html
 import requests
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -244,9 +244,10 @@ def _build_html(
     user_email: str = "",
     all_skills: list = None,
 ) -> str:
-    now = datetime.now()
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    now = datetime.now(ist_tz)
     date_str = now.strftime("%A, %d %B %Y")
-    time_str = now.strftime("%I:%M %p")
+    time_str = now.strftime("%I:%M %p IST")
 
     # Unified category classification
     try:
@@ -255,23 +256,30 @@ def _build_html(
         def classify_job(j):
             return "job"
 
+    def _jscore(j: dict) -> float:
+        try:
+            return float(j.get("score") if j.get("score") is not None else (j.get("match_score") or 0))
+        except (TypeError, ValueError):
+            return 0.0
+
     internships = [j for j in jobs if classify_job(j) == "internship"]
     hackathons  = [j for j in jobs if classify_job(j) == "hackathon"]
     govt        = [j for j in jobs if classify_job(j) == "govt"]
     fulltime    = [j for j in jobs if classify_job(j) == "job"]
 
     # Top matches — best scoring from all
-    top = sorted(jobs, key=lambda x: x.get("match_score",0), reverse=True)[:8]
+    top = sorted(jobs, key=_jscore, reverse=True)[:8]
 
     # Remaining after top shown
-    shown_urls = {j.get("url") for j in top}
+    shown_urls = {j.get("url") for j in top if j.get("url")}
     remaining_internships = [j for j in internships if j.get("url") not in shown_urls]
+    remaining_fulltime    = [j for j in fulltime    if j.get("url") not in shown_urls]
     remaining_hackathons  = [j for j in hackathons  if j.get("url") not in shown_urls]
     remaining_govt        = [j for j in govt        if j.get("url") not in shown_urls]
 
-    top_score    = max((j.get("match_score",0) for j in jobs), default=0)
-    above_50     = sum(1 for j in jobs if j.get("match_score",0) >= 50)
-    above_30     = sum(1 for j in jobs if j.get("match_score",0) >= 30)
+    top_score    = max((_jscore(j) for j in jobs), default=0)
+    above_50     = sum(1 for j in jobs if _jscore(j) >= 50)
+    above_30     = sum(1 for j in jobs if _jscore(j) >= 30)
     source_count = len(set(j.get("source","") for j in jobs))
 
     raw_first = user_name.split()[0] if user_name and user_name != "there" else "there"
@@ -279,6 +287,7 @@ def _build_html(
 
     top_section         = _section("Top Matches For You", "&#9733;", top, "#2563eb")
     internship_section  = _section("Internships", "&#128188;", remaining_internships, "#16a34a")
+    fulltime_section    = _section("Full-Time & Fresher Roles", "&#128640;", remaining_fulltime, "#0284c7")
     hackathon_section   = _section("Hackathons & Competitions", "&#9889;", remaining_hackathons, "#7c3aed")
     govt_section        = _section("Government Opportunities", "&#127963;", remaining_govt, "#dc2626")
     gap_section         = _skill_gap_section(all_skills or [], jobs)
@@ -363,6 +372,7 @@ def _build_html(
 
       {top_section}
       {internship_section}
+      {fulltime_section}
       {hackathon_section}
       {govt_section}
       {gap_section}
@@ -465,8 +475,8 @@ def send_daily_digest(
     if recipient_email and recipient_email.strip():
         cfg["recipient_email"] = recipient_email.strip()
 
-    if not all([cfg["sender_email"], cfg["sender_password"], cfg["recipient_email"]]):
-        logger.error("[Email] Missing MAIL_FROM, MAIL_PASS or MAIL_TO in environment")
+    if not cfg.get("recipient_email"):
+        logger.error("[Email] Missing MAIL_TO / recipient email")
         return EmailResult(ok=False, sent=0, reason="missing credentials")
 
     rec = str(cfg["recipient_email"])
@@ -476,8 +486,8 @@ def send_daily_digest(
 
     safe_user = str(user_name or "").replace("\r", "").replace("\n", "")
     first_name = safe_user.split()[0] if safe_user and safe_user != "there" else "there"
-    top_score  = max((j.get("match_score",0) for j in jobs), default=0)
-    subject    = f"JobSearchy — Hey {first_name} — {len(jobs)} opportunities found! Top score: {int(top_score)}/100"
+    top_score  = max((float(j.get("score") if j.get("score") is not None else (j.get("match_score") or 0)) for j in jobs), default=0.0)
+    subject    = f"JobSearchy — Hey {first_name} — {len(jobs)} opportunities found! Top score: {round(top_score)}/100"
 
     # Strategy 1: Resend HTTP REST API (Port 443 — always open on Render and Cloud)
     if cfg.get("resend_api_key"):
