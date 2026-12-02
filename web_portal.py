@@ -10,6 +10,7 @@ import hmac
 import sqlite3
 import re
 from datetime import datetime, timezone, timedelta
+from typing import Optional
 from flask import Flask, request, jsonify, send_from_directory, send_file
 from werkzeug.utils import secure_filename
 from werkzeug.middleware.proxy_fix import ProxyFix
