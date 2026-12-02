@@ -10,6 +10,7 @@ import hmac
 import sqlite3
 import re
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Optional
 from flask import Flask, request, jsonify, send_from_directory, send_file
 from werkzeug.utils import secure_filename
@@ -34,6 +35,7 @@ except ImportError:
     parse_resume_hybrid = parse_resume
 from utils.matcher import batch_score, batch_score_and_coverage, coverage_score, explain_score as matcher_explain, apply_feedback_ranking
 from utils.filters import filter_jobs
+from utils.dates import parse_relative_date
 from utils.career_gps import evaluate_career_gps
 from utils.joby_copilot import generate_joby_reply
 from database.db import (
@@ -969,20 +971,49 @@ def is_listing_expired(j: dict) -> bool:
     return False
 
 
-def _calc_days_ago(scraped_at_str: str) -> int:
-    if not scraped_at_str:
-        return 0
+def _parse_date_to_days_ago(date_str: str) -> Optional[int]:
+    if not date_str:
+        return None
+    s = str(date_str).strip()
+    if not s:
+        return None
+
+    dt = None
     try:
-        s = str(scraped_at_str).replace("Z", "+00:00")
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo:
-            now = datetime.now(timezone.utc)
-        else:
-            now = datetime.now()
-        diff = now - dt
-        return max(0, diff.days)
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except Exception:
-        return 0
+        dt = None
+
+    if dt is None:
+        try:
+            dt = parsedate_to_datetime(s)
+        except Exception:
+            dt = None
+
+    if dt is None:
+        try:
+            iso_rel = parse_relative_date(s)
+            if iso_rel:
+                dt = datetime.fromisoformat(iso_rel.replace("Z", "+00:00"))
+        except Exception:
+            dt = None
+
+    if dt is None:
+        return None
+
+    now = datetime.now(timezone.utc) if dt.tzinfo else datetime.now()
+    return max(0, (now - dt).days)
+
+
+def _calc_days_ago(scraped_at_str: str, fallback_str: str = "") -> int:
+    parsed = _parse_date_to_days_ago(scraped_at_str)
+    if parsed is not None:
+        return parsed
+    if fallback_str:
+        parsed_fb = _parse_date_to_days_ago(fallback_str)
+        if parsed_fb is not None:
+            return parsed_fb
+    return 0
 
 
 def classify_job(j: dict) -> str:
@@ -1139,7 +1170,7 @@ def get_jobs():
         if "portal" in src or "static" in src or "pmis" in src:
             j["days_ago"] = 0
         else:
-            j["days_ago"] = _calc_days_ago(j.get("posted_at") or j.get("scraped_at", ""))
+            j["days_ago"] = _calc_days_ago(j.get("posted_at") or "", j.get("scraped_at") or "")
 
         if days is not None and j["days_ago"] > days:
             continue
@@ -1524,14 +1555,30 @@ def get_statistics():
     return jsonify(get_stats(user_id=uid))
 
 
-def _get_digest_jobs(uid: int, days: Optional[int] = None, limit: int = 50) -> list:
-    """Fetch fresh, per-user scored jobs for email digest and PDF export."""
+def _get_digest_jobs(uid: int, days: Optional[int] = None, limit: int = 25) -> list:
+    """Fetch fresh, high-signal, per-user scored jobs for email digest and PDF export."""
     days_val = int(days) if days is not None else None
-    jobs = get_jobs_filtered(days=days_val, limit=200, user_id=uid)
+
+    def _filter_fresh(raw_jobs: list, max_days: Optional[int]) -> list:
+        out = []
+        for j in raw_jobs:
+            if is_listing_expired(j):
+                continue
+            src = (j.get("source") or "").lower()
+            if "portal" in src or "static" in src or "pmis" in src:
+                j["days_ago"] = 0
+            else:
+                j["days_ago"] = _calc_days_ago(j.get("posted_at") or "", j.get("scraped_at") or "")
+            if max_days is not None and j["days_ago"] > max_days:
+                continue
+            out.append(j)
+        return out
+
+    jobs = _filter_fresh(get_jobs_filtered(days=days_val, limit=300, user_id=uid), days_val)
     if not jobs and days_val is not None:
-        jobs = get_jobs_filtered(days=30, limit=100, user_id=uid)
+        jobs = _filter_fresh(get_jobs_filtered(days=30, limit=150, user_id=uid), 30)
     if not jobs:
-        jobs = get_top_jobs(limit=50)
+        jobs = _filter_fresh(get_top_jobs(limit=50), None)
 
     query_ids = [str(j.get("id")) for j in jobs if j.get("id") is not None]
     query_ids += [str(j.get("job_id")) for j in jobs if j.get("job_id")]
@@ -1546,8 +1593,35 @@ def _get_digest_jobs(uid: int, days: Optional[int] = None, limit: int = 50) -> l
         except Exception as e:
             logger.warning("[digest] per-user score overlay failed: %s", e)
 
-    jobs.sort(key=lambda x: float(x.get("score") or x.get("match_score") or 0.0), reverse=True)
-    return jobs[:limit]
+    strong = [j for j in jobs if float(j.get("score") or j.get("match_score") or 0.0) >= 35.0]
+    if len(strong) >= 8:
+        jobs = strong
+    else:
+        moderate = [j for j in jobs if float(j.get("score") or j.get("match_score") or 0.0) >= 25.0]
+        if len(moderate) >= 5:
+            jobs = moderate
+
+    jobs.sort(
+        key=lambda x: (float(x.get("score") or x.get("match_score") or 0.0), -int(x.get("days_ago", 0))),
+        reverse=True,
+    )
+    jobs = jobs[:limit]
+
+    try:
+        profile = _get_active_profile(uid)
+        if profile:
+            profile_skills = (
+                profile.get("summary", {}).get("all_skills")
+                or flatten_skills(profile.get("skills", []))
+            )
+            if profile_skills:
+                for j in jobs:
+                    cov = coverage_score(profile_skills, j)
+                    j["coverage_matched"] = cov.get("matched", [])
+    except Exception as e:
+        logger.warning("[digest] coverage enrichment failed: %s", e)
+
+    return jobs
 
 
 # ── Send email digest ─────────────────────────────────────────────────────────
@@ -1566,7 +1640,7 @@ def send_digest():
         days = data.get("days", None)
         uid = _get_current_user()["id"]
         days_val = int(days) if days is not None else None
-        jobs = _get_digest_jobs(uid, days=days_val, limit=50)
+        jobs = _get_digest_jobs(uid, days=days_val, limit=25)
 
         profile_data = _get_active_profile()
 
@@ -1630,7 +1704,7 @@ def export_digest_pdf():
                 days_val = int(days_param)
             except ValueError:
                 days_val = None
-        jobs = _get_digest_jobs(uid, days=days_val, limit=50)
+        jobs = _get_digest_jobs(uid, days=days_val, limit=25)
 
         profile_data = _get_active_profile(uid) or {}
         user_name = profile_data.get("name", "there")

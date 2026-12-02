@@ -83,6 +83,13 @@ class TestGovtAndRange(unittest.TestCase):
         self.assertEqual(_calc_days_ago(seven_days_ago), 7)
         self.assertEqual(_calc_days_ago(""), 0)
 
+        # Non-ISO formats must be parsed accurately rather than defaulting to 0
+        from email.utils import format_datetime
+        sixty_five_days_ago_rfc = format_datetime(now - timedelta(days=65))
+        self.assertGreaterEqual(_calc_days_ago(sixty_five_days_ago_rfc), 64)
+        self.assertGreaterEqual(_calc_days_ago("2 months ago"), 59)
+        self.assertEqual(_calc_days_ago("unparseable-junk", fallback_str=seven_days_ago), 7)
+
     def test_jobs_api_days_parameter(self):
         """Verify /api/jobs accepts days parameter and returns days_ago on all items."""
         resp = self.client.get("/api/jobs?days=30&limit=10")

@@ -121,6 +121,40 @@ class TestPDFExport(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 400)
 
+    def test_pdf_renders_freshness_and_matched_skills(self):
+        """generate_digest_pdf handles days_ago freshness and coverage_matched skills cleanly."""
+        jobs = [
+            {
+                "title": "Backend Python Intern",
+                "company": "Acme Corp",
+                "location": "Remote",
+                "score": 78,
+                "url": "https://example.com/1",
+                "duration": "6 Months",
+                "stipend": "30000 /month",
+                "source": "Internshala",
+                "days_ago": 0,
+                "coverage_matched": ["Python", "SQL", "Flask", "Docker"],
+            },
+            {
+                "title": "ML Intern",
+                "company": "Beta AI",
+                "location": "Pune",
+                "score": 56,
+                "url": "https://example.com/2",
+                "source": "LinkedIn",
+                "days_ago": 3,
+                "coverage_matched": ["Python", "PyTorch"],
+            },
+        ]
+        pdf_bytes = generate_digest_pdf(
+            jobs=jobs,
+            user_name="Jayesh Patil",
+            all_skills=["Python", "SQL", "Flask", "Docker", "PyTorch"],
+        )
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+        self.assertGreater(len(pdf_bytes), 1200)
+
 
 if __name__ == "__main__":
     unittest.main()
