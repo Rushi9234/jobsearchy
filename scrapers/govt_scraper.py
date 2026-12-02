@@ -397,28 +397,39 @@ def _scrape_unstop_govt(session) -> list[dict]:
 
             for item in items:
                 title   = item.get("title") or item.get("name", "")
-                company = item.get("organisation", {}).get("name", "Government")
-                url     = f"https://unstop.com/{item.get('public_url', '')}"
+                org     = item.get("organisation")
+                company = org.get("name", "Government") if isinstance(org, dict) else "Government"
+                pub_url = (item.get("public_url") or "").strip().lstrip("/")
+                url     = f"https://unstop.com/{pub_url}" if pub_url else "https://unstop.com"
                 jid     = _job_id("unstop_govt", url)
                 if jid in seen:
                     continue
                 seen.add(jid)
 
                 prize   = item.get("prize_money") or item.get("stipend_range")
-                tags    = [t.get("name", "").lower() for t in item.get("skills", [])]
+                skills_raw = item.get("skills") or []
+                tags    = [t.get("name", "").lower() for t in skills_raw if isinstance(t, dict) and t.get("name")]
                 tags   += ["government", "india"]
+
+                regions = item.get("eligible_regions")
+                if isinstance(regions, list):
+                    loc_str = ", ".join(str(r) for r in regions if r) or "India"
+                elif regions:
+                    loc_str = str(regions)
+                else:
+                    loc_str = "India"
 
                 jobs.append({
                     "job_id":      jid,
                     "source":      "unstop_govt",
                     "title":       title,
                     "company":     company,
-                    "location":    item.get("eligible_regions", "India"),
+                    "location":    loc_str,
                     "duration":    item.get("duration"),
                     "stipend":     str(prize) if prize else None,
                     "url":         url,
                     "tags":        tags,
-                    "description": item.get("short_description", "")[:500],
+                    "description": (item.get("short_description") or "")[:500],
                     "scraped_at":  datetime.now().isoformat(),
                 })
             time.sleep(0.8)
@@ -661,33 +672,33 @@ def _static_govt_portals() -> list[dict]:
 def scrape_govt_jobs() -> list[dict]:
     session = _session()
     all_jobs = {}
+    deadline = time.monotonic() + 55.0
 
     def _merge(jobs: list[dict]):
         for j in jobs:
             all_jobs.setdefault(j["job_id"], j)
 
-    print("  [1/5] Scraping Internshala govt/research/PSU/policy categories...")
-    _merge(_scrape_internshala_govt(session))
-    print(f"        → {len(all_jobs)} total so far")
-
-    print("  [2/5] Scraping Naukri government jobs...")
-    _merge(_scrape_naukri_govt(session))
-    print(f"        → {len(all_jobs)} total so far")
-
-    print("  [3/5] Scraping LinkedIn government jobs India...")
-    _merge(_scrape_linkedin_govt(session))
-    print(f"        → {len(all_jobs)} total so far")
-
-    print("  [4/5] Scraping Unstop govt challenges & PSU competitions...")
-    _merge(_scrape_unstop_govt(session))
-    print(f"        → {len(all_jobs)} total so far")
-
-    print("  [5/5] Adding high-value static govt portals (AICTE, ISRO, DRDO, NITI, PM, RBI, SEBI, CSIR, NIC, MeitY, IIT, DST)...")
+    print("  [1/4] Adding high-value static govt portals (AICTE, ISRO, DRDO, NITI, PM, RBI, SEBI, CSIR, NIC, MeitY, IIT, DST)...")
     _merge(_static_govt_portals())
-    print(f"        → {len(all_jobs)} total so far")
+    print(f"        -> {len(all_jobs)} total so far")
+
+    if time.monotonic() < deadline:
+        print("  [2/4] Scraping Internshala govt/research/PSU/policy categories...")
+        _merge(_scrape_internshala_govt(session))
+        print(f"        -> {len(all_jobs)} total so far")
+
+    if time.monotonic() < deadline:
+        print("  [3/4] Scraping Unstop govt challenges & PSU competitions...")
+        _merge(_scrape_unstop_govt(session))
+        print(f"        -> {len(all_jobs)} total so far")
+
+    if time.monotonic() < deadline:
+        print("  [4/4] Scraping LinkedIn government jobs India...")
+        _merge(_scrape_linkedin_govt(session))
+        print(f"        -> {len(all_jobs)} total so far")
 
     result = list(all_jobs.values())
-    print(f"\n  ✅ Govt scraper total: {len(result)} unique listings")
+    print(f"\n  Govt scraper total: {len(result)} unique listings")
     return result
 
 

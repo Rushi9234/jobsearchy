@@ -70,9 +70,14 @@ def scrape_linkedin(
     BASE = "https://www.linkedin.com/jobs/search"
     session = _session()
     all_jobs: dict[str, dict] = {}
+    deadline = time.monotonic() + 65.0
 
     for keyword in keywords:
+        if time.monotonic() >= deadline:
+            break
         for start in range(0, pages * 25, 25):
+            if time.monotonic() >= deadline:
+                break
             params = {
                 "keywords": keyword,
                 "location": location,

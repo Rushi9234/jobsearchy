@@ -7,7 +7,7 @@ Sources:
 
 import hashlib
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
 import requests
@@ -28,7 +28,7 @@ def _build_id(source: str, identifier: str) -> str:
 def scrape_jobicy(keywords: Optional[List[str]] = None, limit: int = 15) -> List[Dict[str, Any]]:
     """Fetches tech roles from Jobicy API with zero rate-limit blocks."""
     results = []
-    now_str = datetime.now().isoformat() + "Z"
+    now_str = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     tag = "python"
     if keywords:
         # Choose a relevant tag from keywords
@@ -58,13 +58,16 @@ def scrape_jobicy(keywords: Optional[List[str]] = None, limit: int = 15) -> List
                 tags = [t.lower().strip() for t in item.get("jobTags", [])]
                 tags += ["remote", "tech", tag]
 
+                raw_jt = item.get("jobType", "Full-Time")
+                duration_str = ", ".join(str(x) for x in raw_jt if x) if isinstance(raw_jt, list) else str(raw_jt or "Full-Time")
+
                 results.append({
                     "job_id":      _build_id("jobicy", link),
                     "source":      "jobicy_remote",
                     "title":       title,
                     "company":     company,
                     "location":    item.get("jobGeo", "Remote"),
-                    "duration":    item.get("jobType", "Full-Time"),
+                    "duration":    duration_str,
                     "stipend":     item.get("salary", "Competitive"),
                     "url":         link,
                     "tags":        list(set(tags)),
@@ -81,7 +84,7 @@ def scrape_jobicy(keywords: Optional[List[str]] = None, limit: int = 15) -> List
 def scrape_arbeitnow(keywords: Optional[List[str]] = None, limit: int = 15) -> List[Dict[str, Any]]:
     """Fetches developer & data jobs from Arbeitnow open API."""
     results = []
-    now_str = datetime.now().isoformat() + "Z"
+    now_str = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     url = "https://www.arbeitnow.com/api/job-board-api"
     try:
         resp = requests.get(url, headers=HEADERS, timeout=TIMEOUT)

@@ -12,7 +12,7 @@ import re
 import time
 import hashlib
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
 import requests
@@ -70,7 +70,7 @@ def scrape_pmis_jobs(keywords: Optional[List[str]] = None, **kwargs) -> List[Dic
     Filters by keywords if supplied.
     """
     logger.info("[PMIS Scraper] Fetching PM Internship Scheme and government portal listings...")
-    now_str = datetime.now().isoformat() + "Z"
+    now_str = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     results = []
 
     # Try live ping to verify portal availability and pull any updated notices

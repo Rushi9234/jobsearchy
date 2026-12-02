@@ -57,8 +57,9 @@ def scrape_unstop(keywords: Optional[list] = None, pages: int = 3) -> list[dict]
                     title = item.get("title", "") or item.get("name", "")
                     org = item.get("organisation", {})
                     company = org.get("name", "") if isinstance(org, dict) else ""
-                    url = f"https://unstop.com/{item.get('public_url', '')}"
-                    opp_type = item.get("type", "hackathon")
+                    pub_url = (item.get("public_url") or "").strip().lstrip("/")
+                    url = f"https://unstop.com/{pub_url}" if pub_url else "https://unstop.com"
+                    opp_type = item.get("type") or "hackathon"
 
                     # Prize/stipend
                     prize = item.get("prizes", "") or item.get("stipend", "")
@@ -69,16 +70,32 @@ def scrape_unstop(keywords: Optional[list] = None, pages: int = 3) -> list[dict]
                     else:
                         stipend = ""
 
+                    raw_loc = item.get("location")
+                    if isinstance(raw_loc, list):
+                        loc_str = ", ".join(str(x) for x in raw_loc if x) or "Online"
+                    elif raw_loc:
+                        loc_str = str(raw_loc)
+                    else:
+                        loc_str = "Online"
+
+                    raw_skills = item.get("skills") or []
+                    clean_tags = [
+                        (s.get("name") or "").lower() if isinstance(s, dict) else str(s).lower()
+                        for s in raw_skills
+                        if s
+                    ]
+                    clean_tags = [t for t in clean_tags if t]
+
                     jobs.append({
                         "job_id": f"unstop_{uid}",
                         "source": "unstop",
                         "title": title,
                         "company": company,
-                        "location": item.get("location", "Online"),
+                        "location": loc_str,
                         "duration": "",
                         "stipend": stipend,
                         "url": url,
-                        "tags": item.get("skills", []) or [],
+                        "tags": clean_tags,
                         "description": item.get("description", "")[:500] if item.get("description") else f"{opp_type.title()} on Unstop. {title}",
                         "scraped_at": datetime.now().isoformat(),
                     })
