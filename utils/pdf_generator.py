@@ -50,8 +50,9 @@ def _score_label(score: float) -> str:
 
 def _sanitize(text: str) -> str:
     """Replace Unicode characters unsupported by latin-1 Helvetica with ASCII equivalents."""
-    if not text:
+    if text is None or text == "":
         return ""
+    text = str(text)
     replacements = {
         "\u2014": "-",  # em dash
         "\u2013": "-",  # en dash
@@ -178,8 +179,9 @@ def generate_digest_pdf(
     if not jobs:
         jobs = []
 
-    all_skills = all_skills or []
-    first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
+    all_skills = [str(s) for s in (all_skills or []) if s]
+    name_parts = str(user_name or "").strip().split()
+    first_name = name_parts[0] if name_parts and str(user_name).strip() != "there" else "there"
 
     pdf = DigestPDF(user_name=first_name, orientation="P", unit="mm", format="A4")
     pdf.alias_nb_pages()
@@ -202,7 +204,14 @@ def generate_digest_pdf(
     pdf.ln(4)
 
     # ── Stats Summary Row ─────────────────────────────────────────────────
-    scores = [j.get("match_score", 0) for j in jobs]
+    def _safe_score(j: dict) -> float:
+        val = j.get("score") if j.get("score") is not None else j.get("match_score")
+        try:
+            return float(val or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    scores = [_safe_score(j) for j in jobs]
     top_score = max(scores) if scores else 0
     above_50 = sum(1 for s in scores if s >= 50)
     above_30 = sum(1 for s in scores if s >= 30)
@@ -253,16 +262,17 @@ def generate_digest_pdf(
     pdf.ln(4)
 
     # ── Job Cards ─────────────────────────────────────────────────────────
-    sorted_jobs = sorted(jobs, key=lambda j: j.get("match_score", 0), reverse=True)
+    sorted_jobs = sorted(jobs, key=_safe_score, reverse=True)
 
     for idx, job in enumerate(sorted_jobs):
-        score = job.get("match_score", 0)
+        score = _safe_score(job)
         title = _truncate(job.get("title", "Untitled"), 55)
         company = _truncate(job.get("company", "Unknown"), 40)
         location = _truncate(job.get("location", ""), 30)
-        duration = job.get("duration", "")
-        stipend = job.get("stipend", "")
-        url = job.get("url", "")
+        duration = str(job.get("duration") or "")
+        stipend = str(job.get("stipend") or "")
+        raw_url = str(job.get("url") or "").strip()
+        url = raw_url if raw_url.lower().startswith(("http://", "https://")) else ""
         source = job.get("source", "")
         days_ago = job.get("days_ago")
         fresh_text = ""

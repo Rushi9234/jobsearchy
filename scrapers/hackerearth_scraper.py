@@ -98,8 +98,10 @@ def scrape_hackerearth(keywords: Optional[list] = None) -> list[dict]:
                 if resp.status_code == 200:
                     try:
                         data = resp.json()
-                        items = data.get("data", data if isinstance(data, list) else [])
+                        items = data if isinstance(data, list) else (data.get("data", []) if isinstance(data, dict) else [])
                         for item in (items[:15] if isinstance(items, list) else []):
+                            if not isinstance(item, dict):
+                                continue
                             title = item.get("title", item.get("name", ""))
                             if not title:
                                 continue

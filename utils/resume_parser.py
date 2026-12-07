@@ -111,7 +111,7 @@ def extract_text_from_pdf(path: str) -> str:
             import pdfplumber
             parts = []
             with pdfplumber.open(path) as pdf:
-                for page in pdf.pages:
+                for page in pdf.pages[:15]:
                     t = page.extract_text(x_tolerance=2, y_tolerance=2)
                     if t:
                         parts.append(t)
@@ -119,7 +119,7 @@ def extract_text_from_pdf(path: str) -> str:
         elif PDF_BACKEND == "pypdf":
             from pypdf import PdfReader
             reader = PdfReader(path)
-            return "\n".join(page.extract_text() or "" for page in reader.pages)
+            return "\n".join(page.extract_text() or "" for page in reader.pages[:15])
         else:
             raise ImportError("Install pdfplumber: pip install pdfplumber")
     except (ValueError, ImportError):
@@ -139,6 +139,16 @@ def extract_text_from_docx(path: str) -> str:
                 raise ValueError("DOCX archive has too many entries")
             if sum(i.file_size for i in infos) > 50 * 1024 * 1024:
                 raise ValueError("DOCX uncompressed content exceeds 50MB limit")
+            total_read = 0
+            for info in infos:
+                with zf.open(info, "r") as zentry:
+                    while True:
+                        chunk = zentry.read(65536)
+                        if not chunk:
+                            break
+                        total_read += len(chunk)
+                        if total_read > 50 * 1024 * 1024:
+                            raise ValueError("DOCX uncompressed content exceeds 50MB limit")
         doc = DocxDocument(path)
         parts = []
         for para in doc.paragraphs:

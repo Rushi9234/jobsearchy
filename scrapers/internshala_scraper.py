@@ -3,6 +3,7 @@ internshala_scraper.py — Searchy Internshala Scraper
 Selectors verified against live Internshala HTML (April 2026).
 """
 
+import re
 import time
 import hashlib
 import logging
@@ -146,7 +147,10 @@ def _parse_html_cards(html: str) -> list[dict]:
 
 def scrape_keyword(session, keyword: str, pages: int = 2, fetch_details: bool = False) -> list[dict]:
     jobs = []
-    keyword_slug = keyword.replace(" ", "-").lower()
+    import urllib.parse
+    keyword_slug = urllib.parse.quote(re.sub(r"[^a-zA-Z0-9\s\-]", "", str(keyword)).strip().replace(" ", "-").lower())
+    if not keyword_slug:
+        return jobs
 
     for page in range(1, pages + 1):
         if page == 1:
@@ -180,8 +184,11 @@ def scrape(keywords=None, pages_per_keyword: int = 2, fetch_details: bool = Fals
 
     session = _session()
     all_jobs: dict[str, dict] = {}
+    deadline = time.monotonic() + 65.0
 
     for keyword in keywords:
+        if time.monotonic() >= deadline:
+            break
         try:
             jobs = scrape_keyword(session, keyword, pages=pages_per_keyword, fetch_details=fetch_details)
             for job in jobs:

@@ -139,6 +139,28 @@ _digest_lock = threading.Lock()
 _llm_rate_limit_lock = threading.Lock()
 _llm_requests_by_ip = {}  # ip -> list of float timestamps
 
+_upload_rate_limit_lock = threading.Lock()
+_upload_requests_by_ip = {}  # ip -> list of float timestamps
+
+
+def check_upload_rate_limit():
+    """Enforce 10 resume uploads/minute per IP for non-admin callers."""
+    if _is_admin_request():
+        return None
+    ip = request.remote_addr or "unknown"
+    now = time.time()
+    with _upload_rate_limit_lock:
+        if len(_upload_requests_by_ip) > 5000:
+            stale_ips = [k for k, ts in _upload_requests_by_ip.items() if not ts or (now - ts[-1] >= 60)]
+            for k in stale_ips:
+                del _upload_requests_by_ip[k]
+        timestamps = _upload_requests_by_ip.setdefault(ip, [])
+        _upload_requests_by_ip[ip] = [t for t in timestamps if now - t < 60]
+        if len(_upload_requests_by_ip[ip]) >= 10:
+            return jsonify({"ok": False, "error": "rate limit exceeded: max 10 uploads per minute"}), 429
+        _upload_requests_by_ip[ip].append(now)
+    return None
+
 
 def check_llm_rate_limit():
     """
@@ -166,7 +188,12 @@ def check_llm_rate_limit():
 def _is_admin_request() -> bool:
     admin_token = os.environ.get("ADMIN_TOKEN", "")
     req_token = request.headers.get("X-Admin-Token", "")
-    return bool(admin_token and req_token and hmac.compare_digest(req_token, admin_token))
+    if not admin_token or not req_token:
+        return False
+    try:
+        return hmac.compare_digest(req_token.encode("utf-8"), admin_token.encode("utf-8"))
+    except Exception:
+        return False
 
 
 def require_admin():
@@ -219,7 +246,15 @@ def guard_protected_routes():
     if path.startswith("/api/") and path not in PUBLIC_API_PATHS:
         if _is_admin_request():
             return None
-        token = request.headers.get("X-User-Token") or request.cookies.get("user_token") or ""
+        header_token = request.headers.get("X-User-Token") or ""
+        cookie_token = request.cookies.get("user_token") or ""
+        if not header_token and cookie_token and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("Origin") or request.headers.get("Referer") or ""
+            if origin:
+                from urllib.parse import urlparse
+                if urlparse(origin).netloc != request.host:
+                    return jsonify({"error": "csrf_origin_mismatch"}), 403
+        token = header_token or cookie_token
         if not USER_TOKEN_RE.match(token):
             return jsonify({"error": "missing_or_invalid_user_token"}), 401
     return None
@@ -231,6 +266,9 @@ def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    if request.is_secure or request.headers.get("X-Forwarded-Proto") == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
 
@@ -376,10 +414,13 @@ def upload_resume():
     Rescoring is kicked off in a BACKGROUND THREAD so we return immediately
     and don't get killed by gunicorn's 30s timeout or Render's 512MB RAM cap.
     """
+    err = check_upload_rate_limit()
+    if err:
+        return err
     if "resume" not in request.files:
         return jsonify({"ok": False, "error": "No file provided"}), 400
     file = request.files["resume"]
-    if file.filename == "":
+    if not file or not file.filename:
         return jsonify({"ok": False, "error": "No file provided"}), 400
 
     ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
@@ -510,23 +551,23 @@ def load_demo_profile():
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not body.get("skills"):
         return jsonify({"error": "Invalid demo profile payload"}), 400
+    flat_skills = [str(s)[:60] for s in flatten_skills(body.get("skills")) if s][:100]
     allowed = {
         "name": str(body.get("name") or "Demo Candidate")[:120],
         "email": str(body.get("email") or "")[:120],
         "college": str(body.get("college") or "")[:160],
         "current_course": str(body.get("current_course") or "")[:120],
         "year_of_study": str(body.get("year_of_study") or "")[:60],
-        "skills": body.get("skills"),
-        "projects": body.get("projects") if isinstance(body.get("projects"), list) else [],
-        "experience": body.get("experience") if isinstance(body.get("experience"), list) else [],
-        "summary": body.get("summary") if isinstance(body.get("summary"), dict) else {},
+        "skills": flat_skills,
+        "projects": body.get("projects")[:25] if isinstance(body.get("projects"), list) else [],
+        "experience": body.get("experience")[:25] if isinstance(body.get("experience"), list) else [],
+        "summary": {"all_skills": flat_skills},
         "is_demo": True,
     }
-    if not allowed["summary"].get("all_skills"):
-        allowed["summary"]["all_skills"] = flatten_skills(allowed["skills"])
     _save_active_profile(allowed, uid)
     try:
-        threading.Thread(target=_rescore_all_jobs, args=(allowed, uid), daemon=True).start()
+        if not _get_user_rescore_status(uid).get("running"):
+            threading.Thread(target=_rescore_all_jobs, args=(allowed, uid), daemon=True).start()
     except Exception:
         pass
     return jsonify({"ok": True, "profile": allowed})
@@ -993,7 +1034,12 @@ def run_pipeline():
 
 @app.route("/api/pipeline-status", methods=["GET"])
 def get_pipeline_status():
-    return jsonify(pipeline_status)
+    with _pipeline_lock:
+        safe_status = dict(pipeline_status)
+    # Avoid leaking cross-tenant resume keywords to unauthenticated callers
+    if not _is_admin_request() and not USER_TOKEN_RE.match(request.headers.get("X-User-Token") or ""):
+        safe_status.pop("keywords_used", None)
+    return jsonify(safe_status)
 
 
 def is_listing_expired(j: dict) -> bool:
@@ -1681,13 +1727,15 @@ def _get_digest_jobs(uid: int, days: Optional[int] = None, limit: int = 25) -> l
 # ── Send email digest ─────────────────────────────────────────────────────────
 @app.route("/api/send-digest", methods=["POST"])
 def send_digest():
-    # S1 Rate Limit: Maximum 3 calls per hour per user/IP
+    # S1 Rate Limit: Maximum 3 calls per hour per IP (prevents token-rotation bypass)
     uid = _get_current_user()["id"]
-    rate_key = f"{uid}:{request.remote_addr or 'unknown'}"
+    rate_key = request.remote_addr or "unknown"
     now = time.time()
     with _digest_lock:
         if len(_digest_call_timestamps) > 2000:
-            _digest_call_timestamps.clear()
+            stale = [k for k, ts in _digest_call_timestamps.items() if not ts or (now - ts[-1] >= 3600)]
+            for k in stale:
+                del _digest_call_timestamps[k]
         bucket = [t for t in _digest_call_timestamps.get(rate_key, []) if now - t < 3600]
         if len(bucket) >= 3:
             _digest_call_timestamps[rate_key] = bucket
@@ -1784,7 +1832,9 @@ def export_digest_pdf():
         )
 
         import io
-        first_name = user_name.split()[0] if user_name and user_name != "there" else "JobSearchy"
+        name_parts = str(user_name or "").strip().split()
+        first_name = re.sub(r"[^A-Za-z0-9_-]", "", name_parts[0]) if name_parts and str(user_name).strip() != "there" else "JobSearchy"
+        first_name = first_name or "JobSearchy"
         filename = f"JobSearchy_{first_name}_Digest.pdf"
 
         return send_file(
@@ -1934,6 +1984,9 @@ def flashcards_for_profile():
     Returns flashcards for every skill in the user's profile.
     Each flashcard is cached, so repeat calls are instant and free.
     """
+    err = check_llm_rate_limit()
+    if err:
+        return err
     uid = _get_current_user()["id"]
     profile = _get_active_profile(uid)
     if not profile:
@@ -1943,7 +1996,7 @@ def flashcards_for_profile():
 
     skills = flatten_skills(profile.get("skills", []))
     try:
-        limit = safe_int(request.args.get("limit"), default=15, lo=1, hi=100)
+        limit = safe_int(request.args.get("limit"), default=15, lo=1, hi=20)
     except ValueError:
         limit = 15
     skills = skills[:limit]
@@ -1963,6 +2016,9 @@ def explain_job_score(job_id):
     Returns a detailed breakdown of why a specific job got its match score,
     plus an AI-generated plain-English explanation.
     """
+    err = check_llm_rate_limit()
+    if err:
+        return err
     user = _get_current_user()
     profile = _get_active_profile(user["id"])
     if not profile:
@@ -2012,7 +2068,9 @@ def update_profile():
     if not profile:
         return jsonify({"error": "No profile to edit. Upload a resume first."}), 400
 
-    data = request.get_json() or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
     ALLOWED_FIELDS = {"name", "email", "phone", "college", "current_course",
                       "year_of_study", "skills", "projects", "experience",
                       "certifications", "education"}
@@ -2024,7 +2082,7 @@ def update_profile():
 
     # Keep summary.all_skills in sync if skills changed
     if "skills" in updates:
-        skills_list = flatten_skills(updates["skills"])
+        skills_list = [str(s)[:60] for s in flatten_skills(updates["skills"]) if s][:100]
         profile["skills"] = skills_list
         profile.setdefault("summary", {})["all_skills"] = skills_list
 
@@ -2040,8 +2098,11 @@ def update_profile():
 @app.route("/api/profile/add-skill", methods=["POST"])
 def add_skill():
     """Adds a single skill to the user's profile."""
-    data = request.get_json() or {}
-    new_skill = (data.get("skill") or "").strip().lower()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
+    raw_skill = data.get("skill")
+    new_skill = raw_skill.strip().lower()[:60] if isinstance(raw_skill, str) else ""
     if not new_skill:
         return jsonify({"error": "skill required"}), 400
 
@@ -2069,8 +2130,11 @@ def add_skill():
 @app.route("/api/profile/remove-skill", methods=["POST"])
 def remove_skill():
     """Removes a single skill from the user's profile."""
-    data = request.get_json() or {}
-    skill_to_remove = (data.get("skill") or "").strip().lower()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
+    raw_skill = data.get("skill")
+    skill_to_remove = raw_skill.strip().lower() if isinstance(raw_skill, str) else ""
     if not skill_to_remove:
         return jsonify({"error": "skill required"}), 400
 
@@ -2114,10 +2178,17 @@ def track_interaction():
     Record a user action on a job. Used later to learn preferences.
     Body: {job_id: int, action: 'view'|'click'|'save'|'apply'|'hide'}
     """
-    data = request.get_json(silent=True) or {}
-    job_id = data.get("job_id")
-    action = (data.get("action") or "").strip().lower()
-    if not job_id or action not in {"view", "click", "save", "apply", "hide"}:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
+    raw_job_id = data.get("job_id")
+    raw_action = data.get("action")
+    action = raw_action.strip().lower() if isinstance(raw_action, str) else ""
+    try:
+        job_id_int = int(raw_job_id)
+    except (TypeError, ValueError):
+        return jsonify({"error": "valid numeric job_id and action required"}), 400
+    if job_id_int <= 0 or action not in {"view", "click", "save", "apply", "hide"}:
         return jsonify({"error": "job_id and valid action required"}), 400
 
     uid = _get_current_user()["id"]
@@ -2125,7 +2196,7 @@ def track_interaction():
         with get_conn() as conn:
             conn.execute(
                 "INSERT INTO user_interactions (job_id, action, ts, user_id) VALUES (?, ?, ?, ?)",
-                (int(job_id), action, time.time(), uid),
+                (job_id_int, action, time.time(), uid),
             )
         return jsonify({"success": True})
     except Exception:

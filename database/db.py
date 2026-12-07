@@ -629,7 +629,9 @@ def get_job_by_id(job_id_or_pk: Union[int, str], db_path: Optional[str] = None) 
     """
     with get_conn(db_path) as conn:
         row = None
-        if isinstance(job_id_or_pk, int) or (isinstance(job_id_or_pk, str) and job_id_or_pk.isdigit()):
+        if isinstance(job_id_or_pk, int) or (
+            isinstance(job_id_or_pk, str) and job_id_or_pk.isascii() and job_id_or_pk.isdigit() and len(job_id_or_pk) <= 18
+        ):
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id_or_pk),)).fetchone()
         if not row:
             row = conn.execute("SELECT * FROM jobs WHERE job_id = ? LIMIT 1", (str(job_id_or_pk),)).fetchone()
@@ -1149,13 +1151,14 @@ def get_jobs_filtered(
     """
     from datetime import datetime, timedelta
 
+    effective_sql_min = min_score if (user_id is None or user_id == 1) else 0.0
     cutoff_14d = (datetime.now() - timedelta(days=14)).isoformat()
     if user_id is not None:
         saved_clause = "id IN (SELECT job_id FROM user_saved WHERE user_id = ?)"
-        params: list[Any] = [min_score, user_id, cutoff_14d]
+        params: list[Any] = [effective_sql_min, user_id, cutoff_14d]
     else:
         saved_clause = "id IN (SELECT job_id FROM user_saved)"
-        params = [min_score, cutoff_14d]
+        params = [effective_sql_min, cutoff_14d]
 
     query = f"""
         SELECT * FROM jobs
@@ -1358,12 +1361,31 @@ def get_stats(user_id: Optional[int] = None, db_path: Optional[str] = None) -> d
         new_today = conn.execute(
             "SELECT COUNT(*) FROM jobs WHERE DATE(scraped_at)=DATE('now')"
         ).fetchone()[0]
-        top_score = conn.execute(
-            "SELECT MAX(match_score) FROM jobs"
-        ).fetchone()[0] or 0
-        avg_score = conn.execute(
-            "SELECT AVG(match_score) FROM jobs WHERE match_score > 0"
-        ).fetchone()[0] or 0
+        if user_id is not None:
+            user_sc_count = conn.execute(
+                "SELECT COUNT(*) FROM job_scores WHERE user_id=?", (user_id,)
+            ).fetchone()[0] or 0
+            if user_sc_count > 0:
+                top_score = conn.execute(
+                    "SELECT MAX(score) FROM job_scores WHERE user_id=?", (user_id,)
+                ).fetchone()[0] or 0
+                avg_score = conn.execute(
+                    "SELECT AVG(score) FROM job_scores WHERE user_id=? AND score > 0", (user_id,)
+                ).fetchone()[0] or 0
+            else:
+                top_score = conn.execute(
+                    "SELECT MAX(match_score) FROM jobs"
+                ).fetchone()[0] or 0
+                avg_score = conn.execute(
+                    "SELECT AVG(match_score) FROM jobs WHERE match_score > 0"
+                ).fetchone()[0] or 0
+        else:
+            top_score = conn.execute(
+                "SELECT MAX(match_score) FROM jobs"
+            ).fetchone()[0] or 0
+            avg_score = conn.execute(
+                "SELECT AVG(match_score) FROM jobs WHERE match_score > 0"
+            ).fetchone()[0] or 0
         notified = conn.execute(
             "SELECT COUNT(*) FROM jobs WHERE is_notified=1"
         ).fetchone()[0]

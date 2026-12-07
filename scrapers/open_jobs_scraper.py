@@ -44,18 +44,20 @@ def scrape_jobicy(keywords: Optional[List[str]] = None, limit: int = 15) -> List
             data = resp.json()
             items = data.get("jobs", [])
             for item in items:
-                title = item.get("jobTitle", "").strip()
-                company = item.get("companyName", "").strip()
-                link = item.get("url", "").strip()
-                if not title or not link:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("jobTitle") or "").strip()
+                company = str(item.get("companyName") or "").strip()
+                link = str(item.get("url") or "").strip()
+                if not title or not link or not link.lower().startswith(("http://", "https://")):
                     continue
 
-                desc = item.get("jobDescription", "")
+                desc = str(item.get("jobDescription") or "")
                 # Clean html tags
                 import re
                 clean_desc = re.sub(r"<[^>]+>", " ", desc).strip()[:400]
 
-                tags = [t.lower().strip() for t in item.get("jobTags", [])]
+                tags = [str(t).lower().strip() for t in (item.get("jobTags") or []) if t]
                 tags += ["remote", "tech", tag]
 
                 raw_jt = item.get("jobType", "Full-Time")
@@ -94,17 +96,21 @@ def scrape_arbeitnow(keywords: Optional[List[str]] = None, limit: int = 15) -> L
             keyword_set = {k.lower().strip() for k in (keywords or ["python", "data", "engineer", "react"])}
 
             for item in items[:limit * 2]:
-                title = item.get("title", "").strip()
-                company = item.get("company_name", "").strip()
-                link = item.get("url", "").strip()
-                tags = [t.lower().strip() for t in item.get("tags", [])]
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                company = str(item.get("company_name") or "").strip()
+                link = str(item.get("url") or "").strip()
+                if not title or not link or not link.lower().startswith(("http://", "https://")):
+                    continue
+                tags = [str(t).lower().strip() for t in (item.get("tags") or []) if t]
 
                 full_text = f"{title} {company} {' '.join(tags)}".lower()
                 if not any(k in full_text for k in keyword_set):
                     continue
 
                 import re
-                clean_desc = re.sub(r"<[^>]+>", " ", item.get("description", "")).strip()[:400]
+                clean_desc = re.sub(r"<[^>]+>", " ", str(item.get("description") or "")).strip()[:400]
 
                 results.append({
                     "job_id":      _build_id("arbeitnow", link),

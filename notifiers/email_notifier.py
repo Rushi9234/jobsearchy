@@ -69,7 +69,11 @@ def _get_tags(job: dict) -> list:
 
 
 def _job_card(job: dict) -> str:
-    score    = job.get("match_score", 0)
+    raw_score = job.get("score") if job.get("score") is not None else job.get("match_score")
+    try:
+        score = float(raw_score or 0)
+    except (TypeError, ValueError):
+        score = 0.0
     color    = _score_color(score)
     label    = _score_label(score)
     tags     = _get_tags(job)
@@ -282,7 +286,8 @@ def _build_html(
     above_30     = sum(1 for j in jobs if _jscore(j) >= 30)
     source_count = len(set(j.get("source","") for j in jobs))
 
-    raw_first = user_name.split()[0] if user_name and user_name != "there" else "there"
+    name_parts = str(user_name or "").strip().split()
+    raw_first = name_parts[0] if name_parts and str(user_name).strip() != "there" else "there"
     first_name = html.escape(raw_first)
 
     top_section         = _section("Top Matches For You", "&#9733;", top, "#2563eb")
@@ -427,8 +432,15 @@ def _build_html(
 
 
 def _build_plain(jobs: list, user_name: str = "there") -> str:
-    first_name = user_name.split()[0] if user_name and user_name != "there" else "there"
-    top = sorted(jobs, key=lambda x: x.get("match_score",0), reverse=True)[:15]
+    parts = str(user_name or "").strip().split()
+    first_name = parts[0] if parts and str(user_name).strip() != "there" else "there"
+    def _pscore(x):
+        v = x.get("score") if x.get("score") is not None else x.get("match_score")
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    top = sorted(jobs, key=_pscore, reverse=True)[:15]
     lines = [
         f"JOBSEARCHY — Your Job Results",
         "=" * 50,
@@ -574,10 +586,10 @@ def send_daily_digest(
         return EmailResult(ok=False, sent=0, reason="smtp authentication failed")
     except (TimeoutError, smtplib.SMTPConnectError, OSError) as e:
         logger.error("[Email] Connection timed out / blocked: %s. On Render free tier, outbound SMTP ports 465/587 are blocked. Please set RESEND_API_KEY.", e)
-        return EmailResult(ok=False, sent=0, reason=f"smtp connection error: {e}")
+        return EmailResult(ok=False, sent=0, reason="smtp connection error")
     except Exception as e:
         logger.error("[Email] Error: %s", e)
-        return EmailResult(ok=False, sent=0, reason=f"send error: {e}")
+        return EmailResult(ok=False, sent=0, reason="send error")
 
 
 def send_alert_email(job: dict) -> bool:

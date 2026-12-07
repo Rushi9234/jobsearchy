@@ -133,11 +133,11 @@ JOB_SKILL_VOCABULARY = {
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _get_skills(profile: dict) -> list:
-    skills = profile.get("skills", [])
+    skills = profile.get("skills") or []
     if isinstance(skills, dict):
-        return skills.get("technical", []) + skills.get("soft", [])
+        return [str(s) for s in ((skills.get("technical") or []) + (skills.get("soft") or [])) if s]
     if isinstance(skills, list):
-        return skills
+        return [str(s) for s in skills if s]
     return []
 
 
@@ -174,35 +174,35 @@ def _build_profile_text(profile: dict) -> str:
     skills = _get_skills(profile)
     parts.extend(skills)
 
-    edu_items = profile.get("education", [])
+    edu_items = profile.get("education") or []
     if isinstance(edu_items, dict):
         edu_items = [edu_items]
     for edu in edu_items:
         if isinstance(edu, dict):
-            parts.append(edu.get("institution", ""))
-            parts.append(edu.get("degree") or "")
-        else:
+            parts.append(str(edu.get("institution") or ""))
+            parts.append(str(edu.get("degree") or ""))
+        elif edu is not None:
             parts.append(str(edu))
 
-    for p in profile.get("projects", []):
+    for p in (profile.get("projects") or []):
         if isinstance(p, dict):
-            parts.append(p.get("title", ""))
-            parts.append(p.get("description", ""))
-        else:
+            parts.append(str(p.get("title") or ""))
+            parts.append(str(p.get("description") or ""))
+        elif p is not None:
             parts.append(str(p))
 
-    for e in profile.get("experience", []):
+    for e in (profile.get("experience") or []):
         if isinstance(e, dict):
-            parts.append(e.get("role", ""))
-            parts.append(e.get("company", ""))
-            parts.append(e.get("description", ""))
-        else:
+            parts.append(str(e.get("role") or ""))
+            parts.append(str(e.get("company") or ""))
+            parts.append(str(e.get("description") or ""))
+        elif e is not None:
             parts.append(str(e))
 
-    for c in profile.get("certifications", []):
+    for c in (profile.get("certifications") or []):
         if isinstance(c, dict):
-            parts.append(c.get("name", ""))
-        else:
+            parts.append(str(c.get("name") or ""))
+        elif c is not None:
             parts.append(str(c))
 
     for skill in skills:
@@ -220,10 +220,10 @@ def _build_job_text(job: dict) -> str:
         except Exception:
             raw_tags = []
     return _clean(" ".join(filter(None, [
-        job.get("title", ""),
-        job.get("description", ""),
-        job.get("company", ""),
-        " ".join(raw_tags) if isinstance(raw_tags, list) else "",
+        str(job.get("title") or ""),
+        str(job.get("description") or ""),
+        str(job.get("company") or ""),
+        " ".join(str(t) for t in raw_tags if t) if isinstance(raw_tags, list) else "",
     ])))
 
 
@@ -403,9 +403,14 @@ def _education_score(profile: dict, job_text: str) -> float:
 
 
 def _year_of_study_score(profile: dict, job_text: str) -> float:
-    year = profile.get("year_of_study")
-    if not year:
+    raw_year = profile.get("year_of_study")
+    if not raw_year:
         return 0.5
+    try:
+        year = int(raw_year)
+    except (TypeError, ValueError):
+        m = re.search(r"[1-4]", str(raw_year))
+        year = int(m.group(0)) if m else 0
     is_intern = any(kw in job_text for kw in INTERNSHIP_KEYWORDS)
     is_fresher = any(kw in job_text for kw in FRESHER_KEYWORDS)
     if year in (1, 2) and is_intern:

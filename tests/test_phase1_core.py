@@ -753,15 +753,18 @@ class TestPhase1Core(unittest.TestCase):
 
         # 2. Joby Copilot offline returns source="fallback"
         orig_groq = os.environ.get("GROQ_API_KEY")
+        orig_gem = os.environ.get("GEMINI_API_KEY")
         try:
-            if "GROQ_API_KEY" in os.environ:
-                del os.environ["GROQ_API_KEY"]
+            os.environ.pop("GROQ_API_KEY", None)
+            os.environ.pop("GEMINI_API_KEY", None)
             joby_reply = ask_joby("what jobs fit me?", profile={"name": "Test User", "skills": ["Python"]})
             self.assertEqual(joby_reply.get("source"), "fallback")
             self.assertIn(joby_reply.get("status"), ("success", "fallback"))
         finally:
             if orig_groq:
                 os.environ["GROQ_API_KEY"] = orig_groq
+            if orig_gem:
+                os.environ["GEMINI_API_KEY"] = orig_gem
 
         # 3. Career GPS: Empty profile must NOT be floored at 35
         empty_gps = evaluate_career_gps(profile={"skills": []}, jobs=[])

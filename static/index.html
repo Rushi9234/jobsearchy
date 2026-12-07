@@ -1164,7 +1164,7 @@ function usePipeline(options = {}) {
   };
 }
 
-function safeUrl(u){if(!u)return '#';try{const p=new URL(u,window.location.origin);return['http:','https:'].includes(p.protocol)?u:'#';}catch(e){return '#';}}
+function safeUrl(u){if(!u)return '#';const s=String(u).trim();if(!/^https?:\/\//i.test(s))return '#';try{const p=new URL(s);return['http:','https:'].includes(p.protocol)?s:'#';}catch(e){return '#';}}
 function fl(s){if(!s)return[];if(Array.isArray(s))return s;if(typeof s==='object')return Object.values(s).flat();return[]}
 function sc(s){return s>=55?'#16a34a':s>=35?'#d97706':'#dc2626'}
 function parseTags(t){if(!t)return[];if(Array.isArray(t))return t;try{return JSON.parse(t)||[]}catch{return[]}}

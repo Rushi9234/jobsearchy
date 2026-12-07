@@ -29,8 +29,14 @@ def scrape_unstop(keywords: Optional[list] = None, pages: int = 3) -> list[dict]
     # Also always search for general hackathons
     search_terms += ["hackathon", "competition"]
 
+    deadline = time.monotonic() + 65.0
+
     for term in search_terms:
+        if time.monotonic() >= deadline:
+            break
         for page in range(1, pages + 1):
+            if time.monotonic() >= deadline:
+                break
             try:
                 params = {
                     "search": term,

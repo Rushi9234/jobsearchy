@@ -72,7 +72,11 @@ def scrape_devfolio(keywords: Optional[list] = None, pages: int = 3) -> list[dic
                     company = "Devfolio"
 
                 prize = item.get("prize_amount", 0)
-                stipend = f"₹{prize:,}" if prize and prize > 0 else "Prizes available"
+                try:
+                    prize_val = float(prize or 0)
+                except (TypeError, ValueError):
+                    prize_val = 0.0
+                stipend = f"₹{int(prize_val):,}" if prize_val > 0 else "Prizes available"
 
                 desc = item.get("tagline", "") or item.get("description", "")
                 if not desc:
@@ -127,7 +131,7 @@ def _scrape_devfolio_fallback() -> list[dict]:
                 continue
             title = title_el.get_text(strip=True)
             link = card.select_one("a")
-            url = link["href"] if link else "https://devfolio.co/hackathons"
+            url = link.get("href") if link and link.get("href") else "https://devfolio.co/hackathons"
             if not url.startswith("http"):
                 url = f"https://devfolio.co{url}"
 

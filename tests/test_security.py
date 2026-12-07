@@ -510,6 +510,78 @@ def test_input_validation_csv_formula_and_pipeline_lock_fix2(test_client, auth_e
     assert test_client.post("/api/whatsapp-share", json={"phone": "not-a-phone!"}).status_code == 400
 
 
+class TestSecurityAuditFixes(unittest.TestCase):
+    def setUp(self):
+        import web_portal
+        self.client = app.test_client()
+        os.environ["ADMIN_TOKEN"] = "test-secret-token-12345"
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
+
+    def tearDown(self):
+        import web_portal
+        os.environ.pop("ADMIN_TOKEN", None)
+        if hasattr(web_portal, "_digest_call_timestamps"):
+            web_portal._digest_call_timestamps.clear()
+
+    def test_non_ascii_admin_token_does_not_500(self):
+        """Non-ASCII X-Admin-Token must return 401, not 500 TypeError."""
+        res = self.client.post(
+            "/api/pipeline-reset",
+            headers={"X-Admin-Token": "bad-\u00e9-token"},
+        )
+        self.assertEqual(res.status_code, 401)
+
+    def test_send_digest_rate_limit_survives_token_rotation(self):
+        """Rotating X-User-Token from the same IP must not bypass /api/send-digest rate limit."""
+        with patch("web_portal.send_daily_digest", return_value={"ok": True, "sent": 1}):
+            for i in range(3):
+                r = self.client.post(
+                    "/api/send-digest",
+                    headers={"X-User-Token": f"rotate-token-user-{i}-12345"},
+                    json={"email": "student@example.com"},
+                )
+                self.assertEqual(r.status_code, 200)
+            r4 = self.client.post(
+                "/api/send-digest",
+                headers={"X-User-Token": "rotate-token-user-99-12345"},
+                json={"email": "student@example.com"},
+            )
+            self.assertEqual(r4.status_code, 429)
+
+    def test_joby_copilot_handles_dict_skills_and_whitespace_name(self):
+        """generate_joby_reply must handle dict-formatted skills (Demo Profile) without TypeError."""
+        from utils.joby_copilot import generate_joby_reply
+        res = generate_joby_reply(
+            message="analyze resume",
+            history=[{"sender": "joby", "text": "hi"}, "bad-item"],
+            profile={"name": "   ", "skills": {"technical": ["Python", "SQL"], "soft": ["Teamwork"]}},
+            top_jobs=[{"title": "Intern", "company": "Acme", "match_score": None, "url": "https://example.com"}],
+            career_gps={},
+        )
+        self.assertEqual(res.get("status"), "success")
+
+    def test_pdf_generator_handles_unsafe_urls_and_none_scores(self):
+        """generate_digest_pdf must not crash on whitespace names or None scores and skips non-http URLs."""
+        from utils.pdf_generator import generate_digest_pdf
+        pdf_bytes = generate_digest_pdf(
+            jobs=[{"title": "Test", "company": "Co", "match_score": None, "url": "javascript:alert(1)"}],
+            user_name="   ",
+            all_skills=["Python"],
+        )
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+        self.assertNotIn(b"javascript:alert", pdf_bytes)
+
+    def test_profile_update_rejects_non_dict_json(self):
+        """Non-dict JSON body on /api/profile/add-skill returns 400, not 500."""
+        res = self.client.post(
+            "/api/profile/add-skill",
+            headers={"X-User-Token": "test-user-token-1234567"},
+            json=[1, 2, 3],
+        )
+        self.assertEqual(res.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
 

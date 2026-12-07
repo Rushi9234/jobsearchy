@@ -27,18 +27,38 @@ env_gemini_model = os.getenv("GEMINI_MODEL")
 GEMINI_MODELS = [env_gemini_model] + [m for m in DEFAULT_GEMINI_MODELS if m != env_gemini_model] if env_gemini_model else DEFAULT_GEMINI_MODELS
 
 
+def _flatten_profile_skills(raw_skills: Any) -> List[str]:
+    if isinstance(raw_skills, list):
+        return [str(s) for s in raw_skills if s]
+    if isinstance(raw_skills, dict):
+        out: List[str] = []
+        for v in raw_skills.values():
+            if isinstance(v, list):
+                out.extend(str(s) for s in v if s)
+        return out
+    return []
+
+
+def _safe_score_val(job: Dict[str, Any]) -> float:
+    val = job.get("match_score") if job.get("match_score") is not None else job.get("score")
+    try:
+        return float(val or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _build_system_prompt(profile: Dict[str, Any], top_jobs: List[Dict[str, Any]], career_gps: Dict[str, Any]) -> str:
-    name = profile.get("name") or "Candidate"
-    college = profile.get("college") or "Engineering College"
-    course = profile.get("current_course") or "Tech Degree"
-    skills = profile.get("skills") or []
+    name = str(profile.get("name") or "Candidate")[:80]
+    college = str(profile.get("college") or "Engineering College")[:100]
+    course = str(profile.get("current_course") or "Tech Degree")[:80]
+    skills = _flatten_profile_skills(profile.get("skills"))
     top_skills_str = ", ".join(skills[:12]) if skills else "Python, Web Development"
     
     jobs_summary = ""
     for j in top_jobs[:3]:
-        title = j.get("title", "Role")
-        company = j.get("company", "Company")
-        score = j.get("match_score") or j.get("score") or 0
+        title = str(j.get("title") or "Role")[:100]
+        company = str(j.get("company") or "Company")[:80]
+        score = _safe_score_val(j)
         jobs_summary += f"- {title} at {company} ({round(score)}% match)\n"
 
     gaps = [g.get("name") for g in career_gps.get("skill_gaps", [])[:4]]
@@ -139,8 +159,9 @@ def _smart_offline_reply(message: str, profile: Dict[str, Any], top_jobs: List[D
     Never fails or gives a generic placeholder.
     """
     msg = message.strip().lower()
-    name = (profile.get("name") or "there").split()[0]
-    skills = profile.get("skills") or []
+    name_parts = str(profile.get("name") or "").strip().split()
+    name = name_parts[0] if name_parts else "there"
+    skills = _flatten_profile_skills(profile.get("skills"))
     top_role = career_gps.get("recommended_role") or "Data Analyst / AI Developer"
     gaps = [g.get("name") for g in career_gps.get("skill_gaps", [])[:3]]
     gaps_str = ", ".join(gaps) if gaps else "Docker, AWS Deployment, and Power BI"
@@ -159,7 +180,7 @@ def _smart_offline_reply(message: str, profile: Dict[str, Any], top_jobs: List[D
     if "find matching" in msg or "matching jobs" in msg or "best jobs" in msg:
         if top_jobs:
             job_list = "\n".join([
-                f"• **{j.get('title')}** at *{j.get('company')}* ({round(j.get('match_score', 0))}% match) — [View Job]({j.get('url')})"
+                f"• **{j.get('title')}** at *{j.get('company')}* ({round(_safe_score_val(j))}% match) — [View Job]({j.get('url')})"
                 for j in top_jobs[:3]
             ])
             return (
@@ -252,8 +273,12 @@ def generate_joby_reply(
     if groq_key:
         messages = [{"role": "system", "content": sys_prompt}]
         for h in history[-4:]:
+            if not isinstance(h, dict):
+                continue
             role = "assistant" if h.get("sender") == "joby" else "user"
-            messages.append({"role": role, "content": h.get("text", "")})
+            content = str(h.get("text") or "")[:500]
+            if content:
+                messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": message})
         
         reply, used_model = _chat_with_groq(messages, groq_key)

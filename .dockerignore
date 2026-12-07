@@ -11,6 +11,9 @@ searchy.db
 searchy.env
 *.env
 searchy.log
+profile.json
+*.pdf
+*.docx
 uploads/*
 !uploads/.gitkeep
 ad/
